@@ -10,3 +10,5 @@ benchmarks/retrieval/bench_retrieval.py text eol=lf
 benchmarks/retrieval/retrieval_corpus.py text eol=lf
 benchmarks/retrieval/_probe.py text eol=lf
 benchmarks/memory_triggers/fixture.json text eol=lf
+benchmarks/leaderboard/results/*.json text eol=lf
+benchmarks/leaderboard/LEADERBOARD.md text eol=lf
