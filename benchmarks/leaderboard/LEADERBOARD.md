@@ -20,8 +20,9 @@ R@k is `recall_any@k`, R_all@k is `recall_all@k`.
 |---|---|---|---|---|---|---|---|---|
 | MemPalace (hybrid v4, model reranking) | Reported, not reproduced | 98.4 | — | — | — | 450 held out (as reported) | yes | [Dey & Viradecha 2026, Table 4](https://arxiv.org/abs/2604.21284) |
 | MemPalace (raw, verbatim + ChromaDB default embeddings) | Reported, not reproduced | 96.6 | — | — | — | 500 (as reported) | no | [Dey & Viradecha 2026, Table 4](https://arxiv.org/abs/2604.21284) |
-
-No measured LongMemEval_S run is committed yet (`harness.py fetch`, then `harness.py all`), so mnemosyne has no row in this table.
+| mnemosyne-semantic | Measured | 96.2 | 88.8 | 98.3 | 90.4 | 419 | no | [longmemeval-s__mnemosyne-semantic.json](results/longmemeval-s__mnemosyne-semantic.json) |
+| mnemosyne-core | Measured | 95.5 | 86.2 | 97.4 | 88.4 | 419 | no | [longmemeval-s__mnemosyne-core.json](results/longmemeval-s__mnemosyne-core.json) |
+| bm25-plain | Measured | 94.7 | 83.1 | 96.7 | 87.5 | 419 | no | [longmemeval-s__bm25-plain.json](results/longmemeval-s__bm25-plain.json) |
 
 Notes on reported rows:
 
@@ -42,6 +43,7 @@ the last two columns pool all languages.
 
 | System | en | ko | ja | zh | es | de | MRR | R@5 | Result |
 |---|---|---|---|---|---|---|---|---|---|
+| mnemosyne-semantic | 62.1 | 61.6 | 80.9 | 82.4 | 68.7 | 70.8 | 68.6 | 75.7 | [ml6-1000__mnemosyne-semantic.json](results/ml6-1000__mnemosyne-semantic.json) |
 | mnemosyne-core | 58.1 | 55.4 | 78.2 | 76.6 | 65.5 | 66.4 | 64.0 | 71.1 | [ml6-1000__mnemosyne-core.json](results/ml6-1000__mnemosyne-core.json) |
 | bm25-plain | 55.4 | 45.0 | 4.0 | 3.7 | 60.0 | 57.2 | 41.1 | 46.2 | [ml6-1000__bm25-plain.json](results/ml6-1000__bm25-plain.json) |
 
@@ -49,6 +51,7 @@ the last two columns pool all languages.
 
 | System | en | ko | ja | zh | es | de | MRR | R@5 | Result |
 |---|---|---|---|---|---|---|---|---|---|
+| mnemosyne-semantic | 60.8 | 60.9 | 81.6 | 79.1 | 68.4 | 70.9 | 67.7 | 72.5 | [ml6-10000__mnemosyne-semantic.json](results/ml6-10000__mnemosyne-semantic.json) |
 | mnemosyne-core | 56.8 | 55.9 | 78.2 | 76.4 | 67.3 | 68.1 | 64.2 | 70.4 | [ml6-10000__mnemosyne-core.json](results/ml6-10000__mnemosyne-core.json) |
 | bm25-plain | 55.0 | 47.1 | 4.0 | 3.7 | 59.3 | 58.8 | 41.7 | 46.2 | [ml6-10000__bm25-plain.json](results/ml6-10000__bm25-plain.json) |
 
