@@ -25,11 +25,11 @@
  "overall": {
   "r@1": 0.5977366255144033,
   "r@5": 0.7037037037037037,
-  "r@10": 0.7314814814814815,
+  "r@10": 0.7325102880658436,
   "r_all@5": 0.7037037037037037,
-  "r_all@10": 0.7314814814814815,
-  "mrr": 0.6422774185119865,
-  "ndcg@10": 0.6638886796385854,
+  "r_all@10": 0.7325102880658436,
+  "mrr": 0.6422088314063623,
+  "ndcg@10": 0.6640513700426455,
   "n": 972.0
  },
  "by": {
@@ -77,11 +77,11 @@
    "ko": {
     "r@1": 0.5185185185185185,
     "r@5": 0.6090534979423868,
-    "r@10": 0.6337448559670782,
+    "r@10": 0.6378600823045267,
     "r_all@5": 0.6090534979423868,
-    "r_all@10": 0.6337448559670782,
-    "mrr": 0.5590355346528186,
-    "ndcg@10": 0.5772343530554495,
+    "r_all@10": 0.6378600823045267,
+    "mrr": 0.558761186230322,
+    "ndcg@10": 0.5778851146716899,
     "n": 243.0
    },
    "zh": {
@@ -119,11 +119,11 @@
    "para": {
     "r@1": 0.15432098765432098,
     "r@5": 0.2808641975308642,
-    "r@10": 0.3271604938271605,
+    "r@10": 0.33024691358024694,
     "r_all@5": 0.2808641975308642,
-    "r_all@10": 0.3271604938271605,
-    "mrr": 0.2050791201254164,
-    "ndcg@10": 0.23413303951621878,
+    "r_all@10": 0.33024691358024694,
+    "mrr": 0.204873358808544,
+    "ndcg@10": 0.2346211107283991,
     "n": 324.0
    }
   },
@@ -131,11 +131,11 @@
    "claude-fable-5.1": {
     "r@1": 0.6080246913580247,
     "r@5": 0.7283950617283951,
-    "r@10": 0.7592592592592593,
+    "r@10": 0.7623456790123457,
     "r_all@5": 0.7283950617283951,
-    "r_all@10": 0.7592592592592593,
-    "mrr": 0.6560087203605722,
-    "ndcg@10": 0.6808391951734571,
+    "r_all@10": 0.7623456790123457,
+    "mrr": 0.6563173623358809,
+    "ndcg@10": 0.6817313705633271,
     "n": 324.0
    },
    "claude-opus-5.5": {
@@ -154,19 +154,19 @@
     "r@10": 0.7098765432098766,
     "r_all@5": 0.6790123456790124,
     "r_all@10": 0.7098765432098766,
-    "mrr": 0.6286081716637273,
-    "ndcg@10": 0.6483469603348327,
+    "mrr": 0.6280937683715462,
+    "ndcg@10": 0.6479428561571431,
     "n": 324.0
    }
   }
  },
  "env": {
-  "commit": "81928a359cdde6ddf16c341fe021b147406516f0",
+  "commit": "0dcfad80a6486f0296723419cdee6c12e8034ace",
   "dirty": false,
   "python": "3.13.18",
   "platform": "Linux x86_64",
-  "run_at": "2026-12-11T01:45:38Z",
-  "wall_s": 6.8
+  "run_at": "2026-12-11T01:55:43Z",
+  "wall_s": 5.0
  },
  "queries": [
 {"id":"claude-opus-5.5/g-en03/exact","meta":{"lang":"en","kind":"exact","author":"claude-opus-5.5"},"gold_ranks":[1],"n_gold":1},
@@ -635,7 +635,7 @@
 {"id":"gpt-6.1-sol/g-ko28/para","meta":{"lang":"ko","kind":"para","author":"gpt-6.1-sol"},"gold_ranks":[],"n_gold":1},
 {"id":"gpt-6.1-sol/g-ko28/mixed","meta":{"lang":"ko","kind":"mixed","author":"gpt-6.1-sol"},"gold_ranks":[1],"n_gold":1},
 {"id":"gpt-6.1-sol/g-ko29/exact","meta":{"lang":"ko","kind":"exact","author":"gpt-6.1-sol"},"gold_ranks":[1],"n_gold":1},
-{"id":"gpt-6.1-sol/g-ko29/para","meta":{"lang":"ko","kind":"para","author":"gpt-6.1-sol"},"gold_ranks":[2],"n_gold":1},
+{"id":"gpt-6.1-sol/g-ko29/para","meta":{"lang":"ko","kind":"para","author":"gpt-6.1-sol"},"gold_ranks":[3],"n_gold":1},
 {"id":"gpt-6.1-sol/g-ko29/mixed","meta":{"lang":"ko","kind":"mixed","author":"gpt-6.1-sol"},"gold_ranks":[5],"n_gold":1},
 {"id":"gpt-6.1-sol/g-ko31/exact","meta":{"lang":"ko","kind":"exact","author":"gpt-6.1-sol"},"gold_ranks":[1],"n_gold":1},
 {"id":"gpt-6.1-sol/g-ko31/para","meta":{"lang":"ko","kind":"para","author":"gpt-6.1-sol"},"gold_ranks":[],"n_gold":1},
@@ -843,7 +843,7 @@
 {"id":"claude-fable-5.1/g-en12/mixed","meta":{"lang":"en","kind":"mixed","author":"claude-fable-5.1"},"gold_ranks":[1],"n_gold":1},
 {"id":"claude-fable-5.1/g-en13/exact","meta":{"lang":"en","kind":"exact","author":"claude-fable-5.1"},"gold_ranks":[1],"n_gold":1},
 {"id":"claude-fable-5.1/g-en13/para","meta":{"lang":"en","kind":"para","author":"claude-fable-5.1"},"gold_ranks":[],"n_gold":1},
-{"id":"claude-fable-5.1/g-en13/mixed","meta":{"lang":"en","kind":"mixed","author":"claude-fable-5.1"},"gold_ranks":[2],"n_gold":1},
+{"id":"claude-fable-5.1/g-en13/mixed","meta":{"lang":"en","kind":"mixed","author":"claude-fable-5.1"},"gold_ranks":[1],"n_gold":1},
 {"id":"claude-fable-5.1/g-en14/exact","meta":{"lang":"en","kind":"exact","author":"claude-fable-5.1"},"gold_ranks":[1],"n_gold":1},
 {"id":"claude-fable-5.1/g-en14/para","meta":{"lang":"en","kind":"para","author":"claude-fable-5.1"},"gold_ranks":[],"n_gold":1},
 {"id":"claude-fable-5.1/g-en14/mixed","meta":{"lang":"en","kind":"mixed","author":"claude-fable-5.1"},"gold_ranks":[3],"n_gold":1},
@@ -852,7 +852,7 @@
 {"id":"claude-fable-5.1/g-en15/mixed","meta":{"lang":"en","kind":"mixed","author":"claude-fable-5.1"},"gold_ranks":[1],"n_gold":1},
 {"id":"claude-fable-5.1/g-en17/exact","meta":{"lang":"en","kind":"exact","author":"claude-fable-5.1"},"gold_ranks":[1],"n_gold":1},
 {"id":"claude-fable-5.1/g-en17/para","meta":{"lang":"en","kind":"para","author":"claude-fable-5.1"},"gold_ranks":[8],"n_gold":1},
-{"id":"claude-fable-5.1/g-en17/mixed","meta":{"lang":"en","kind":"mixed","author":"claude-fable-5.1"},"gold_ranks":[1],"n_gold":1},
+{"id":"claude-fable-5.1/g-en17/mixed","meta":{"lang":"en","kind":"mixed","author":"claude-fable-5.1"},"gold_ranks":[2],"n_gold":1},
 {"id":"claude-fable-5.1/g-en18/exact","meta":{"lang":"en","kind":"exact","author":"claude-fable-5.1"},"gold_ranks":[1],"n_gold":1},
 {"id":"claude-fable-5.1/g-en18/para","meta":{"lang":"en","kind":"para","author":"claude-fable-5.1"},"gold_ranks":[],"n_gold":1},
 {"id":"claude-fable-5.1/g-en18/mixed","meta":{"lang":"en","kind":"mixed","author":"claude-fable-5.1"},"gold_ranks":[2],"n_gold":1},
@@ -974,7 +974,7 @@
 {"id":"claude-fable-5.1/g-ko35/para","meta":{"lang":"ko","kind":"para","author":"claude-fable-5.1"},"gold_ranks":[],"n_gold":1},
 {"id":"claude-fable-5.1/g-ko35/mixed","meta":{"lang":"ko","kind":"mixed","author":"claude-fable-5.1"},"gold_ranks":[6],"n_gold":1},
 {"id":"claude-fable-5.1/g-ko36/exact","meta":{"lang":"ko","kind":"exact","author":"claude-fable-5.1"},"gold_ranks":[1],"n_gold":1},
-{"id":"claude-fable-5.1/g-ko36/para","meta":{"lang":"ko","kind":"para","author":"claude-fable-5.1"},"gold_ranks":[],"n_gold":1},
+{"id":"claude-fable-5.1/g-ko36/para","meta":{"lang":"ko","kind":"para","author":"claude-fable-5.1"},"gold_ranks":[10],"n_gold":1},
 {"id":"claude-fable-5.1/g-ko36/mixed","meta":{"lang":"ko","kind":"mixed","author":"claude-fable-5.1"},"gold_ranks":[1],"n_gold":1},
 {"id":"claude-fable-5.1/g-ko38/exact","meta":{"lang":"ko","kind":"exact","author":"claude-fable-5.1"},"gold_ranks":[1],"n_gold":1},
 {"id":"claude-fable-5.1/g-ko38/para","meta":{"lang":"ko","kind":"para","author":"claude-fable-5.1"},"gold_ranks":[1],"n_gold":1},
