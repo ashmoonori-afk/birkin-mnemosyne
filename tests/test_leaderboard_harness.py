@@ -94,6 +94,9 @@ def test_document_ids_never_reach_the_index(system):
 
 
 def test_ml6_matches_bench_retrieval_within_tie_noise():
+    """bench_retrieval.py keeps the library's tie order, which follows the
+    directory listing; the harness orders ties by document position. Allow
+    the two to differ by two queries per language, no more."""
     import bench_retrieval as br
     import retrieval_corpus as rc
     from engines import BM25Engine
@@ -108,8 +111,19 @@ def test_ml6_matches_bench_retrieval_within_tie_noise():
     for lang in rc.LANGS:
         a, b = ref["by_lang"][("test", lang)], res["by"]["lang"][lang]
         assert a["n"] == b["n"]
-        assert a["r@5"] == pytest.approx(b["r@5"], abs=0.005)
-        assert a["mrr"] == pytest.approx(b["mrr"], abs=0.005)
+        tol = 2 / a["n"]
+        assert a["r@5"] == pytest.approx(b["r@5"], abs=tol)
+        assert a["mrr"] == pytest.approx(b["mrr"], abs=tol)
+
+
+def test_mnemosyne_ties_follow_document_order():
+    """Identical notes score alike; the harness ranks them by position."""
+    s = MnemosyneSystem()
+    s.index([Doc(f"n{i}", "same words here") for i in range(12)])
+    try:
+        assert s.search("same words", 10) == [f"n{i}" for i in range(10)]
+    finally:
+        s.close()
 
 
 def test_runs_repeat_exactly():

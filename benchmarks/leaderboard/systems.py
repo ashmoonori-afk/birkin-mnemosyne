@@ -29,6 +29,7 @@ from typing import Any, Protocol
 # library's time-based boosts are identical for all notes and runs repeat.
 CREATED = "2026-01-01T00:00:00+00:00"
 FIXED_NOW = datetime(2026, 1, 2, tzinfo=timezone.utc)
+TIE_DEPTH = 32   # mnemosyne.CAND: the most hits one search can return
 
 
 @dataclass(frozen=True)
@@ -87,8 +88,22 @@ class MnemosyneSystem:
             sem.sync(self._dex.entries())
 
     def search(self, query: str, k: int) -> list[str]:
-        hits = self._dex.search(query, limit=k, now=FIXED_NOW)
-        return [self._ids[h["slug"]] for h in hits]
+        # The library breaks exact score ties by index insertion order, which
+        # follows the directory listing and so differs between file systems.
+        # Fetch the whole candidate list and order each run of equal scores
+        # by document position instead, so every platform ranks alike.
+        hits = self._dex.search(query, limit=max(k, TIE_DEPTH), now=FIXED_NOW)
+        ordered: list[str] = []
+        run: list[str] = []
+        last: float | None = None
+        for h in hits:
+            if run and h["score"] != last:
+                ordered += sorted(run)
+                run = []
+            run.append(h["slug"])
+            last = h["score"]
+        ordered += sorted(run)
+        return [self._ids[s] for s in ordered[:k]]
 
     def describe(self) -> dict[str, Any]:
         import birkin_mnemosyne

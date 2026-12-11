@@ -41,9 +41,11 @@ All at k = 10, computed by the harness from each system's ranked ids.
   documents first
 
 On ML6 every query has one gold note, so `r@n` equals `r_all@n`. The
-mnemosyne row can differ from `benchmarks/retrieval/bench_retrieval.py` in
-the third decimal: notes are written under neutral file names in corpus
-order, which changes how exact score ties are ordered.
+mnemosyne row can differ from `benchmarks/retrieval/bench_retrieval.py` by
+a query or two per language: notes are written under neutral file names in
+corpus order, and the harness orders exact score ties by document position (the
+library itself follows the directory listing, which differs between file
+systems), so results match on every platform.
 
 ## Systems
 
