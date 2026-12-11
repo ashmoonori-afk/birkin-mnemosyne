@@ -1,0 +1,31 @@
+{
+ "about": "Numbers published elsewhere and NOT reproduced by this harness. Each entry names its source; metrics are fractions (0-1). Add an entry only with a source that states the metric.",
+ "entries": [
+  {
+   "system": "MemPalace (raw, verbatim + ChromaDB default embeddings)",
+   "track": "longmemeval",
+   "metrics": {"r@5": 0.966},
+   "questions": "500 (as reported)",
+   "model_at_query_time": false,
+   "source_name": "Dey & Viradecha 2026, Table 4",
+   "source": "https://arxiv.org/abs/2604.21284",
+   "note": "Defined there as recall_any@5 at session level. The LongMemEval variant (_S or _M), whether only user turns were indexed, and whether the 30 abstention questions were excluded are not stated; the same paper notes the run may have used L2 instead of cosine distance.",
+   "retrieved": "2026-12-11"
+  },
+  {
+   "system": "MemPalace (hybrid v4, model reranking)",
+   "track": "longmemeval",
+   "metrics": {"r@5": 0.984},
+   "questions": "450 held out (as reported)",
+   "model_at_query_time": true,
+   "source_name": "Dey & Viradecha 2026, Table 4",
+   "source": "https://arxiv.org/abs/2604.21284",
+   "note": "Uses a model at query time and was tuned on 50 development questions, so it is not comparable with the model-free rows.",
+   "retrieved": "2026-12-11"
+  }
+ ],
+ "not_run": [
+  {"system": "mnemosyne-semantic", "reason": "needs the [semantic] extra and its model files from Hugging Face (`pip install \"birkin-mnemosyne[semantic]\"`, then `python -m birkin_mnemosyne.semantic`); then `harness.py all --systems mnemosyne-core mnemosyne-semantic bm25-plain`."},
+  {"system": "Mem0, MemPalace, basic-memory and other projects", "reason": "no adapter is committed yet; plug one in with `--system module:Class` (see README.md in this folder). Mem0's default write path calls a model, which this harness avoids."}
+ ]
+}
