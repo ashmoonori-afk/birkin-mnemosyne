@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- The Hermes provider keeps one `StartupReader` per initialized provider, so
+  repeated prefetches reuse its digest-keyed context cache while still
+  rereading changed source bytes. Its README documents the host's opt-in
+  oversized-prefetch spill setting.
+
 ## 0.9.0 - 2026-10-31
 
 ### Added

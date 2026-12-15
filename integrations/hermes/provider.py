@@ -116,6 +116,7 @@ class VaultProvider:
         self._memory: VaultMemory | None = None
         self._index: MemoryIndex | None = None
         self._handoffs: HandoffSession | None = None
+        self._reader: StartupReader | None = None
         self._context: str = "primary"
         self._lock: threading.RLock = threading.RLock()
 
@@ -139,9 +140,11 @@ class VaultProvider:
             raise InvalidArgument("scope", str(exc)) from exc
         memory = VaultMemory({"vault_path": str(vault)})
         index = MemoryIndex(vault, required=require_index)
+        reader = StartupReader(vault, require_index=True)
         with self._lock:
             self._context = agent_context
             self._memory, self._index, self._handoffs = memory, index, handoffs
+            self._reader = reader
 
     def _capture(
         self, messages: list[dict[str, Json]], event: Literal["pre-compress", "session-end"],
@@ -331,7 +334,10 @@ class VaultProvider:
             if not query.strip():
                 return ""
             if self._index is not None and self._index.read().enabled:
-                result = StartupReader(self._memory.vault, require_index=True).read([], task=query)
+                reader = self._reader
+                if reader is None:
+                    return ""
+                result = reader.read([], task=query)
                 return result.context if result.matched_entries else ""
             hits = self._memory.search(query[:500], limit=4)
             if not hits:
@@ -343,3 +349,4 @@ class VaultProvider:
             self._memory = None
             self._index = None
             self._handoffs = None
+            self._reader = None
