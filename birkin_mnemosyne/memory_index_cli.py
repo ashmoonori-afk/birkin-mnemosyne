@@ -9,8 +9,9 @@ and ``~/.birkin-mnemosyne/vault`` for the rest.
 * ``check`` reports orphan documents, dangling routes, and lost coverage as
   JSON (the ``IndexCheck`` fields plus ``ok``) and never writes.
 * ``doctor`` reports note counts, INDEX health, capacity and stale notes as
-  JSON and never writes; it exits 1 when the enabled INDEX needs attention or
-  the vault is over its capacity budget.
+  JSON and never writes; it exits 1 when the enabled INDEX has orphans,
+  dangling routes or integrity errors, or the vault is over its capacity
+  budget.
 * ``split`` previews a lossless note split by default, or applies it with
   ``--apply``, printing the source digest and the complete coverage table.
 * ``search``, ``list`` and ``show`` print the notes the agent sees as the
@@ -98,8 +99,8 @@ class _Arguments(HandoffArguments):
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="mnemosyne",
-        description="Initialize a vault, check its INDEX, read its notes, "
-                    "split one note into routed topics, or undo a transaction.",
+        description="Initialize a vault, report its health, read its notes, "
+                    "check or split its INDEX, or undo a transaction.",
         allow_abbrev=False,
     )
     _ = parser.add_argument("--vault", type=str, help="vault root directory")

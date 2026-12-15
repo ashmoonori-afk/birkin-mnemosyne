@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- CLI `mnemosyne search` accepts repeatable `--synonym`, `--keyword` and
+  `--related` flags plus `--note-line`.
+- CLI `mnemosyne doctor` prints a read-only JSON health report with note
+  counts, INDEX health, capacity, stale notes and warnings; it exits 1 when
+  the enabled INDEX has orphans, dangling routes or integrity errors, or a
+  capacity budget is exceeded.
+
 ## 0.9.0 - 2026-10-31
 
 ### Added

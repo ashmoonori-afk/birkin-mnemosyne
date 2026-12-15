@@ -12,7 +12,6 @@ from .memory import _is_expired
 from .memory_index import MemoryIndexError
 from .memory_index_integrity import check_index
 from .mnemosyne import Mnemosyne
-
 from .vault_paths import archived_zone
 
 STALE_LIMIT = 50
