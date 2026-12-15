@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Hermes `birkin_memory_index_register` adds one explicit, additive and
+  idempotent trigger -> document route to the resident INDEX. New notes are
+  not routed automatically.
+
 ## 0.9.0 - 2026-10-31
 
 ### Added
