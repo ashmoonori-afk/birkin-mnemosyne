@@ -10,12 +10,38 @@ def tool_schemas() -> list[dict[str, Json]]:
     return [
         {
             "name": "birkin_memory_remember",
-            "description": "Create a durable local note without overwriting an existing title.",
+            "description": (
+                "Create a durable local note without overwriting an existing title, or "
+                "update one with mode='append' / mode='replace'. Replace requires the "
+                "version from birkin_memory_get_note."
+            ),
             "parameters": {
                 "type": "object",
                 "properties": {
                     "title": title,
                     "body": {"type": "string", "minLength": 1, "maxLength": 50000},
+                    "mode": {
+                        "type": "string",
+                        "enum": ["create", "append", "replace"],
+                        "default": "create",
+                        "description": "create: new note only (never overwrite); append: add to an existing note; replace: overwrite the body, requiring expected_version.",
+                    },
+                    "expected_version": {
+                        "type": ["integer", "null"],
+                        "minimum": 0,
+                        "description": "The version from birkin_memory_get_note; required for replace and checked for stale writes.",
+                    },
+                    "labels": {
+                        "type": ["array", "null"],
+                        "items": {"type": "string", "minLength": 1},
+                        "description": "Optional namespace:value labels: null keeps or infers, [] clears.",
+                    },
+                    "zone": {
+                        "type": ["string", "null"],
+                        "minLength": 1,
+                        "maxLength": 200,
+                        "description": "Zone for a new note only; existing notes never move.",
+                    },
                 },
                 "required": ["title", "body"],
                 "additionalProperties": False,
