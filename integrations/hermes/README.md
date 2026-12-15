@@ -42,13 +42,22 @@ The 0.9.0 provider exposes six memory-provider tools. The two cleanup tools,
 0.8.0 and earlier have only the first four. Like `birkin_memory_remember`, the
 cleanup tools run only in a primary agent context.
 
+The query-expansion fields and the metadata returned by `get_note` below are
+unreleased: use the matching provider and core source from this checkout; the
+pinned v0.9.0 installation has the earlier fields.
+
 - `birkin_memory_remember`: create a durable note with `title` and `body`. An existing
   title cannot be overwritten.
 - `birkin_memory_search`: retrieve ranked snippets with `query`, an optional
   `limit` from 1 to 20, and an optional `labels` array. `labels` is an AND
   filter: every `namespace:value` entry must be carried by the note; `null`
-  or `[]` leaves recall unfiltered.
-- `birkin_memory_get_note`: read the full body of a selected `title`.
+  or `[]` leaves recall unfiltered. Optional `synonyms`, `keywords`, `related`
+  and `note_line` widen the query at search time exactly like the MCP
+  `memory_search` fields; nothing is stored and a search without them ranks as
+  before. Hits also carry `slug`, `path`, `type`, `polarity`, `created` and
+  `updated`.
+- `birkin_memory_get_note`: read the full body of a selected `title` and its
+  current `version`, zone, type, labels, dates and sources.
 - `birkin_memory_index`: read the resident INDEX or expand a complete `topic`
   copied from its topic map.
 - `birkin_memory_forget`: archive one exact `note`, with an optional `reason`.

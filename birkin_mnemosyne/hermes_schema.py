@@ -54,7 +54,11 @@ def tool_schemas() -> list[dict[str, Json]]:
         },
         {
             "name": "birkin_memory_search",
-            "description": "Recall local notes by multilingual lexical keywords.",
+            "description": (
+                "Recall local notes by multilingual lexical keywords. Matching is lexical; "
+                "optional synonyms, keywords, related and note_line widen the query at "
+                "search time and never change stored notes."
+            ),
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -64,6 +68,29 @@ def tool_schemas() -> list[dict[str, Json]]:
                         "type": ["array", "null"],
                         "items": {"type": "string", "minLength": 1},
                         "description": "Require every namespace:value label (AND); null or [] leaves recall unfiltered.",
+                    },
+                    "synonyms": {
+                        "type": ["array", "null"],
+                        "items": {"type": "string", "minLength": 1, "maxLength": 80},
+                        "maxItems": 16,
+                        "description": "Optional 4-8 close synonyms or other wordings of the query's key words.",
+                    },
+                    "keywords": {
+                        "type": ["array", "null"],
+                        "items": {"type": "string", "minLength": 1, "maxLength": 80},
+                        "maxItems": 16,
+                        "description": "Optional 4-8 keywords for the topic in the user's other working language(s).",
+                    },
+                    "related": {
+                        "type": ["array", "null"],
+                        "items": {"type": "string", "minLength": 1, "maxLength": 80},
+                        "maxItems": 16,
+                        "description": "Optional 4-8 looser related terms a note answering the question might contain.",
+                    },
+                    "note_line": {
+                        "type": ["string", "null"],
+                        "maxLength": 300,
+                        "description": "Optional one-sentence line written like a note that would answer the question.",
                     },
                 },
                 "required": ["query"],
