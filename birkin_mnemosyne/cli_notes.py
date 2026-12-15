@@ -20,7 +20,7 @@ from typing import Any
 from . import frontmatter
 from .label_values import LabelError, normalize_labels
 from .memory import _is_expired, _snippet
-from .mnemosyne import ARCHIVE_ZONE, Mnemosyne, normalize_zone, slug, tokenize
+from .mnemosyne import ARCHIVE_ZONE, Mnemosyne, expansion_weights, normalize_zone, slug, tokenize
 from .vault_paths import archived_zone
 
 NOTE_COMMANDS = ("search", "list", "show")
@@ -29,6 +29,9 @@ SEARCH_LIMIT = 10
 SEARCH_LIMIT_MAX = 50
 LIST_LIMIT = 50
 LIST_LIMIT_MAX = 500
+MAX_EXPANSION_TERMS = 16
+MAX_EXPANSION_TERM_CHARS = 80
+MAX_NOTE_LINE_CHARS = 300
 
 
 def add_notes_parsers(
@@ -45,6 +48,18 @@ def add_notes_parsers(
         help=f"maximum hits, 1-{SEARCH_LIMIT_MAX} (default {SEARCH_LIMIT})")
     _ = search.add_argument(
         "--zone", help="restrict to one zone ('inbox' = vault root)")
+    _ = search.add_argument(
+        "--synonym", dest="synonyms", action="append", default=None,
+        help="close synonym or other wording of the query; repeat to add more")
+    _ = search.add_argument(
+        "--keyword", dest="keywords", action="append", default=None,
+        help="keyword in another language; repeat to add more")
+    _ = search.add_argument(
+        "--related", dest="related", action="append", default=None,
+        help="looser related term; repeat to add more")
+    _ = search.add_argument(
+        "--note-line", dest="note_line", default=None,
+        help="one sentence written like a note that would answer the question")
     listed = commands.add_parser(
         "list", help="list notes newest first as JSON", allow_abbrev=False,
     )
@@ -111,13 +126,43 @@ def _print(payload: dict[str, Any]) -> int:
     return 0
 
 
+def _expansion(values: list[str] | None, flag: str,
+               parser: argparse.ArgumentParser) -> list[str] | None:
+    if not values:
+        return None
+    if len(values) > MAX_EXPANSION_TERMS:
+        parser.error(f"{flag} may be repeated at most {MAX_EXPANSION_TERMS} times")
+    for value in values:
+        if not 1 <= len(value) <= MAX_EXPANSION_TERM_CHARS:
+            parser.error(
+                f"{flag} terms must contain 1 to {MAX_EXPANSION_TERM_CHARS} characters")
+    return values
+
+
+def _note_line(value: str | None, parser: argparse.ArgumentParser) -> str | None:
+    if value is None:
+        return None
+    if len(value) > MAX_NOTE_LINE_CHARS:
+        parser.error(f"--note-line must be at most {MAX_NOTE_LINE_CHARS} characters")
+    return value
+
+
 def _search(dex: Mnemosyne, args: argparse.Namespace,
             parser: argparse.ArgumentParser) -> int:
     limit = _bounded(args.limit, SEARCH_LIMIT_MAX, "--limit", parser)
     zone = _zone(args.zone, parser)
+    expansions = {tier: value for tier, value in (
+        ("synonyms", _expansion(args.synonyms, "--synonym", parser)),
+        ("keywords", _expansion(args.keywords, "--keyword", parser)),
+        ("related", _expansion(args.related, "--related", parser)),
+        ("note_line", _note_line(args.note_line, parser)),
+    ) if value}
     terms = tokenize(args.query)
+    if expansions:
+        terms += list(expansion_weights(expansions, terms))
     results: list[dict[str, Any]] = []
-    for hit in dex.search(args.query, limit=limit, zone=zone, labels=args.labels):
+    for hit in dex.search(args.query, limit=limit, zone=zone, labels=args.labels,
+                          expansions=expansions or None):
         try:
             _, body = _read(dex, hit)
         except OSError:
