@@ -42,6 +42,9 @@ The 0.9.0 provider exposes six memory-provider tools. The two cleanup tools,
 0.8.0 and earlier have only the first four. Like `birkin_memory_remember`, the
 cleanup tools run only in a primary agent context.
 
+The append/replace update below is unreleased: use the matching provider and
+core source from this checkout; the pinned v0.9.0 installation is create-only.
+
 - `birkin_memory_remember`: create a durable note with `title` and `body`, or
   update an existing note with `mode="append"` / `"replace"`. The default
   `create` never overwrites an existing title, including a file whose version is
