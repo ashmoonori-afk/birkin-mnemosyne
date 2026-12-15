@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `py.typed`, PEP 639 license metadata, a ruff CI gate and `CONTRIBUTING.md`.
+
+### Changed
+
+- The README's LongMemEval limits now point to the public, reproducible
+  session-retrieval leaderboard instead of saying the earlier numbers are
+  omitted.
+
 ## 0.9.0 - 2026-10-31
 
 ### Added
