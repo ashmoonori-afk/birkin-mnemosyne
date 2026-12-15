@@ -1010,9 +1010,11 @@ RSS는 작은 표준 라이브러리 전용 부모가 띄운 별도의 새 검�
   제한합니다. 모델 선택은 여전히 배치와 연결 품질에 영향을 줍니다. Python의
   명시적 `purge_expired()` 유지보수 호출은 만료된 노트를 삭제할 수 있으며 MCP로
   노출되지 않습니다.
-- 이전 LongMemEval 검색과 엔드투엔드 QA 하네스는 이 저장소에서 **아직 공개되지
-  않았습니다**. 그 수치는 여기서 생략합니다. 동반 논문은 커밋된 재현 하네스를
-  대신하지 않습니다.
+- 이전 LongMemEval 검색과 엔드투엔드 QA 하네스는 이 저장소에 **공개되지
+  않았습니다**. 별도의 재현 가능한 세션 검색 리더보드(`benchmarks/leaderboard`)가
+  이제 측정된 LongMemEval_S 행을 게시하지만, 이전 엔드투엔드 QA 수치는 여전히
+  생략합니다. [리더보드](https://github.com/ashmoonori-afk/birkin-mnemosyne/blob/main/benchmarks/leaderboard/LEADERBOARD.md)를
+  보세요. 동반 논문은 커밋된 재현 하네스를 대신하지 않습니다.
 
 ## 벤치마크 재현
 
