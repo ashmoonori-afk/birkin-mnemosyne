@@ -688,6 +688,13 @@ Install, selection and lifecycle follow the existing 0.7.0 guidance in the
 }
 ```
 
+The current source lets `birkin_memory_remember` update an existing note with
+`mode="append"` or `mode="replace"`; `replace` requires the
+`expected_version` returned by `birkin_memory_get_note`, and stale versions are
+refused. Optional `labels` and `zone` are accepted, and create never
+overwrites an existing title, including a file without a stored version. These
+additions are unreleased and are not in the pinned v0.9.0 provider or core.
+
 ### Context cost (measured fixture)
 
 On a representative synthetic fixture — a full startup JSON with one

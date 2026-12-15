@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Hermes `birkin_memory_remember` supports `mode="append"` and
+  `mode="replace"` with `expected_version`, plus optional `labels` and `zone`.
+  Create remains the default and still refuses an existing title.
+
+### Fixed
+
+- Hermes `birkin_memory_remember` in create mode refused an existing title only
+  when its version was non-zero. An existing versionless note could be
+  overwritten. Create now checks the index and the resolved on-disk path before
+  writing, under the vault lock, and preserves the original bytes.
+
 ## 0.9.0 - 2026-10-31
 
 ### Added
