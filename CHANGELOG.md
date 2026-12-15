@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Hermes `birkin_memory_search` accepts optional `synonyms`, `keywords`,
+  `related` and `note_line` query-expansion fields; hits carry `slug`, `path`,
+  `type`, `polarity`, `created` and `updated`. `birkin_memory_get_note` returns
+  the current `version` and note metadata.
+
 ## 0.9.0 - 2026-10-31
 
 ### Added

@@ -648,6 +648,13 @@ AND 필터이며 `null`이나 `[]`는 필터를 켜지 않습니다. 설치·활
 }
 ```
 
+현재 소스는 `birkin_memory_search`에 MCP와 같은 선택적 쿼리 확장 필드
+(`synonyms`, `keywords`, `related`, `note_line`)를 추가하고 각 결과에
+`slug`, `path`, `type`, `polarity`, `created`, `updated`를 포함합니다.
+`birkin_memory_get_note`도 현재 `version`, zone, type, labels, 날짜, tags,
+links, sources를 반환합니다. 이 추가 기능들은 아직 릴리스되지 않았고
+고정된 v0.9.0 제공자나 코어에는 없습니다.
+
 ### 컨텍스트 비용(측정된 fixture)
 
 등록된 프로젝트 노트 하나와 기존 범위 handoff가 있는 전체 시작 JSON fixture에서

@@ -688,6 +688,13 @@ Install, selection and lifecycle follow the existing 0.7.0 guidance in the
 }
 ```
 
+The current source adds optional MCP-compatible query details to
+`birkin_memory_search` — `synonyms`, `keywords`, `related` and `note_line` —
+and includes each hit's `slug`, `path`, `type`, `polarity`, `created` and
+`updated`. `birkin_memory_get_note` also returns the current `version`, zone,
+type, labels, dates, tags, links and sources. These additions are unreleased
+and are not in the pinned v0.9.0 provider or core.
+
 ### Context cost (measured fixture)
 
 On a representative synthetic fixture — a full startup JSON with one
