@@ -37,10 +37,11 @@ separate vault. A default profile is not consulted when another profile is activ
 
 ## Use
 
-The 0.9.0 provider exposes six memory-provider tools. The two cleanup tools,
-`birkin_memory_forget` and `birkin_memory_restore`, are new in 0.9.0; plugin
-0.8.0 and earlier have only the first four. Like `birkin_memory_remember`, the
-cleanup tools run only in a primary agent context.
+The provider exposes seven memory-provider tools. The two cleanup tools,
+`birkin_memory_forget` and `birkin_memory_restore`, were added in 0.9.0;
+`birkin_memory_index_register` adds an explicit INDEX route. The write tools
+(`birkin_memory_remember`, `birkin_memory_forget`, `birkin_memory_restore` and
+`birkin_memory_index_register`) run only in a primary agent context.
 
 - `birkin_memory_remember`: create a durable note with `title` and `body`. An existing
   title cannot be overwritten.
@@ -51,6 +52,11 @@ cleanup tools run only in a primary agent context.
 - `birkin_memory_get_note`: read the full body of a selected `title`.
 - `birkin_memory_index`: read the resident INDEX or expand a complete `topic`
   copied from its topic map.
+- `birkin_memory_index_register`: add one exact `trigger` -> `document` route
+  to the resident INDEX. Registration is additive and idempotent, accepts a
+  vault-relative path or note slug, and never removes a route. New notes are
+  not routed automatically: register one when it should appear in the
+  always-loaded map and task prefetch.
 - `birkin_memory_forget`: archive one exact `note`, with an optional `reason`.
   Preview by default; only `confirm=true` moves the file.
 - `birkin_memory_restore`: restore an archived `note` to `zone` (default `inbox`).
@@ -136,6 +142,8 @@ document and its complete topic view. The system prompt retains every topic;
 an empty prefetch never removes that map. Budget warnings do not evict entries.
 Managed startup verification reports INDEX drift when registered source bytes
 change; the warning does not remove routes or silently rewrite the INDEX.
+New notes are not routed automatically; use `birkin_memory_index_register`
+(or the library/MCP registration surface) when a note should join the INDEX.
 
 Ask Hermes to remember a synthetic fact, then recall it in a new session.
 Unmatched searches return no results. Invalid arguments return an error without
