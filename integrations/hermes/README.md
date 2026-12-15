@@ -37,9 +37,11 @@ separate vault. A default profile is not consulted when another profile is activ
 
 ## Use
 
-The provider exposes seven memory-provider tools. The two cleanup tools,
-`birkin_memory_forget` and `birkin_memory_restore`, were added in 0.9.0;
-`birkin_memory_index_register` adds an explicit INDEX route. The write tools
+The current provider and core source expose seven memory-provider tools. The
+`birkin_memory_index_register` tool below is unreleased: use the matching
+provider and core source from this checkout; the pinned v0.9.0 installation has
+six tools. The two cleanup tools, `birkin_memory_forget` and
+`birkin_memory_restore`, were added in 0.9.0. The write tools
 (`birkin_memory_remember`, `birkin_memory_forget`, `birkin_memory_restore` and
 `birkin_memory_index_register`) run only in a primary agent context.
 
