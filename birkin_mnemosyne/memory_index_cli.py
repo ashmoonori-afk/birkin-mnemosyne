@@ -8,10 +8,15 @@ and ``~/.birkin-mnemosyne/vault`` for the rest.
   journaled frontmatter completion only with ``--apply``.
 * ``check`` reports orphan documents, dangling routes, and lost coverage as
   JSON (the ``IndexCheck`` fields plus ``ok``) and never writes.
+* ``doctor`` reports note counts, INDEX health, capacity and stale notes as
+  JSON and never writes; it exits 1 when the enabled INDEX needs attention or
+  the vault is over its capacity budget.
 * ``split`` previews a lossless note split by default, or applies it with
   ``--apply``, printing the source digest and the complete coverage table.
 * ``search``, ``list`` and ``show`` print the notes the agent sees as the
   matching MCP tool's JSON, recording no access (see :mod:`.cli_notes`).
+  ``search`` accepts repeatable ``--synonym``, ``--keyword`` and ``--related``
+  flags plus ``--note-line`` for the same optional query widening as MCP.
 * ``undo`` restores one journaled transaction, exactly as ``handoff undo``.
 * ``label`` previews deterministic label annotation by default, or applies it
   with ``--apply`` through the checked journal, printing the JSON
@@ -53,6 +58,7 @@ from .handoff_records import HandoffError
 from .label_values import LabelError
 from .labeling import plan_labels, run_labeling
 from .memory_index import MemoryIndexError
+from .doctor import diagnose_vault
 from .memory_index_integrity import check_index
 from .memory_index_migration import format_coverage, split_note
 from .onboarding import run_init
@@ -81,6 +87,10 @@ class _Arguments(HandoffArguments):
     offset: int = 0
     paths: list[str] | None = None
     labels: list[str] | None = None
+    synonyms: list[str] | None = None
+    keywords: list[str] | None = None
+    related: list[str] | None = None
+    note_line: str | None = None
     clear_labels: bool = False
     group_by_label: str | None = None
 
@@ -115,6 +125,9 @@ def _build_parser() -> argparse.ArgumentParser:
 
     add_vault_option(commands.add_parser(
         "check", help="report orphans, dangling routes, and lost coverage", allow_abbrev=False,
+    ))
+    add_vault_option(commands.add_parser(
+        "doctor", help="report vault health without writing", allow_abbrev=False,
     ))
     split = commands.add_parser(
         "split", help="preview or apply a lossless note split", allow_abbrev=False,
@@ -164,7 +177,7 @@ def main(argv: list[str] | None = None) -> int:
     vault = resolve_vault(args.init_vault or subcommand_vault or args.vault,
                           use_cwd=args.command == "init")
     args.vault = str(vault)
-    if args.command in NOTE_COMMANDS:
+    if args.command in NOTE_COMMANDS or args.command == "doctor":
         require_vault(vault, parser)
     try:
         if args.command == "init":
@@ -199,6 +212,14 @@ def main(argv: list[str] | None = None) -> int:
             payload["ok"] = checked.ok
             print(json.dumps(payload, ensure_ascii=False))
             return 0 if checked.ok else 1
+        if args.command == "doctor":
+            try:
+                report = diagnose_vault(args.vault)
+            except ValueError as exc:
+                print(f"{parser.prog}: {exc}", file=sys.stderr)
+                return INVALID_EXIT
+            print(json.dumps(report, ensure_ascii=False))
+            return 0 if report["ok"] else 1
         if args.command == "handoff":
             return run_handoff(args, arguments, parser)
 
