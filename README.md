@@ -688,6 +688,12 @@ Install, selection and lifecycle follow the existing 0.7.0 guidance in the
 }
 ```
 
+The current source reuses one `StartupReader` per initialized Hermes provider,
+so repeated prefetches reuse its digest-keyed context cache while changed
+source bytes are still reread. The Hermes README also documents the host's
+opt-in oversized-prefetch spill setting. These additions are unreleased and
+are not in the pinned v0.9.0 provider.
+
 ### Context cost (measured fixture)
 
 On a representative synthetic fixture — a full startup JSON with one
