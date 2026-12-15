@@ -103,7 +103,9 @@ _INDEX_ROUTING: Final = (
     "Task startup reads are supplied automatically by prefetch. "
     "memory_open_trigger maps to birkin_memory_get_note (pass the "
     "trigger's document as the note title) and memory_search maps to "
-    "birkin_memory_search."
+    "birkin_memory_search. New notes are not routed automatically: when a "
+    "durable note should be reachable from the resident INDEX, call "
+    "birkin_memory_index_register with its trigger and document path."
 )
 
 logger = logging.getLogger(__name__)
@@ -198,6 +200,7 @@ class VaultProvider:
             "birkin_memory_remember": self._remember,
             "birkin_memory_search": self._search,
             "birkin_memory_index": self._index_read,
+            "birkin_memory_index_register": self._index_register,
             "birkin_memory_get_note": self._get_note,
             "birkin_memory_forget": self._forget,
             "birkin_memory_restore": self._restore,
@@ -210,6 +213,7 @@ class VaultProvider:
                 return json.dumps({"success": False, "error": "Provider is not initialized"})
             if tool_name in {
                 "birkin_memory_remember", "birkin_memory_forget", "birkin_memory_restore",
+                "birkin_memory_index_register",
             } and (self._context != "primary"
                    or context.get("agent_context", self._context) != "primary"):
                 return json.dumps({"success": False, "error": "Memory writes require a primary agent context"})
@@ -295,6 +299,22 @@ class VaultProvider:
         if index is None:
             return {"success": False, "error": "Provider is not initialized"}
         return {"success": True, "body": index.read(topic=topic).context}
+
+    def _index_register(self, _memory: VaultMemory, args: ToolArguments) -> ToolResponse:
+        if set(args) - {"trigger", "document", "max_tokens"}:
+            raise InvalidArgument("arguments", "unknown INDEX field")
+        trigger = _text(args.get("trigger"), "trigger", 200, single_line=True)
+        document = _text(args.get("document"), "document", 500, single_line=True)
+        max_tokens = args.get("max_tokens")
+        if max_tokens is not None and (
+                type(max_tokens) is not int or max_tokens < 1):
+            raise InvalidArgument("max_tokens", "must be a positive integer or null")
+        index = self._index
+        if index is None:
+            return {"success": False, "error": "Provider is not initialized"}
+        view = index.register(trigger, document, max_tokens=max_tokens)
+        return {"success": True, "trigger": trigger, "document": document,
+                "entries": len(view.entries), "body": view.context}
 
     def _get_note(self, memory: VaultMemory, args: ToolArguments) -> ToolResponse:
         if set(args) - {"title"}:
