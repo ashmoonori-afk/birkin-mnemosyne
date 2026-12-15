@@ -47,6 +47,7 @@ from pathlib import Path
 from . import __version__
 from .cli_notes import NOTE_COMMANDS, add_notes_parsers, run_notes
 from .cli_vault import add_vault_option, duplicate_vault, require_vault, resolve_vault
+from .doctor import diagnose_vault
 from .handoff_cli import (
     HandoffArguments,
     add_handoff_parser,
@@ -58,7 +59,6 @@ from .handoff_records import HandoffError
 from .label_values import LabelError
 from .labeling import plan_labels, run_labeling
 from .memory_index import MemoryIndexError
-from .doctor import diagnose_vault
 from .memory_index_integrity import check_index
 from .memory_index_migration import format_coverage, split_note
 from .onboarding import run_init
