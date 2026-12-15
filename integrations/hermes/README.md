@@ -42,6 +42,10 @@ The 0.9.0 provider exposes six memory-provider tools. The two cleanup tools,
 0.8.0 and earlier have only the first four. Like `birkin_memory_remember`, the
 cleanup tools run only in a primary agent context.
 
+The query-expansion fields and the metadata returned by `get_note` below are
+unreleased: use the matching provider and core source from this checkout; the
+pinned v0.9.0 installation has the earlier fields.
+
 - `birkin_memory_remember`: create a durable note with `title` and `body`. An existing
   title cannot be overwritten.
 - `birkin_memory_search`: retrieve ranked snippets with `query`, an optional
