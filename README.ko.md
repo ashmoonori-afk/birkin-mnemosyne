@@ -1328,6 +1328,7 @@ from birkin_mnemosyne import (
     StartupReader,      # 검증된 호스트 시작 읽기, 태스크 결합 완전 읽기 포함
     HandoffStore, HandoffScope, HandoffFields,  # 불변 범위별 세션 체크포인트
     VaultMemory,        # write_note / rezone / digest 편의 래퍼
+    MemoryStore, FileStore, SqliteStore, Source, migrate,  # 저장소 인터페이스
     ProfileMemory,      # 백그라운드 검토 역할 프로필 영속화
     ProfileReviewError, # 잘못된 리뷰어 출력
     run_curation_pass,  # 안전한 큐레이션 드라이버
@@ -1346,6 +1347,60 @@ from birkin_mnemosyne import (
 `search(query, limit=8, zone=None, expansions=None, labels=None)`, `related(slug)`,
 `record_access(slug)`, `stale()`, `rezone(slug, zone)`, `zone_priorities()`,
 `stats()`.
+
+## SQLite 저장소(선택)
+
+볼트는 기억을 보관하는 한 가지 방법이에요. `birkin_mnemosyne.store`는 다섯
+가지 기억 작업을 하나의 인터페이스 `MemoryStore` 뒤에 두고, 저장소 두 개를
+제공해요.
+
+- `FileStore(vault)`: 아래에서 설명하는 볼트예요. 기존 호출
+  (`VaultMemory.write_note`, `Mnemosyne.search`, 보관 게이트,
+  `Mnemosyne.stats`)로 써요.
+- `SqliteStore(path)`: 같은 노트를 SQLite 파일 하나에 보관해요. 표준
+  라이브러리만 써요(`sqlite3`, WAL 저널, full sync).
+
+```python
+from birkin_mnemosyne import SqliteStore, Source, migrate
+
+src = Source(run="run-42", person="person:ana", scope="org")
+with SqliteStore("org/memory.db") as store:
+    saved = store.remember("Ingress DNS", "external-dns writes the records.",
+                           source=src)
+    store.correct(saved.key, "external-dns with Cloudflare.", source=src)
+    hits = store.recall("ingress dns")          # Mnemosyne.search와 같은 결과
+    store.forget(saved.key, source=src)         # 게이트를 거쳐 보관, 거절되면 False
+    store.stats()
+    store.outbox(after=0)                       # 커밋 순서대로 쌓인 사실
+
+report = migrate("my_vault", "org/memory.db")   # 개수 보고, 볼트는 그대로
+```
+
+두 저장소는 같은 노트 바이트를 쓰고 같은 엔진으로 순위를 매겨서, 같은 기억이면
+같은 답을 내요. 검색 벤치마크의 고정 질문 세트(질문 1,440개)에서 직접 채운
+SQLite 저장소와 볼트에서 옮긴 SQLite 저장소 모두 볼트와 같은 노트를 같은
+순서, 같은 점수로 돌려줘요.
+
+- **출처.** 모든 기억 행에는 `source_run`, `source_person`, `scope`,
+  `created_ms`가 있어요. 완전한 `Source` 없이 `remember`, `correct`,
+  `forget`을 부르면 `SourceMissing`(`E_SOURCE_MISSING`)이 나고 아무것도
+  저장되지 않아요. 볼트에서는 출처가 노트의 `sources` 목록 항목으로 남아요.
+- **테이블.** `memories`(노트 바이트와 인덱스 항목), `terms`, `uses`와
+  `zone_uses`(사용 기록), `sources`, `outbox`.
+- **아웃박스.** 저장, 수정, 삭제마다 사실 하나(키, 버전, 존, 출처, 노트의
+  SHA-256, 본문은 넣지 않아요)를 변경과 같은 트랜잭션에 쌓아요. 읽는 쪽은
+  `seq`로 따라가요.
+- **쓰는 쪽은 하나.** 열린 `SqliteStore`는 `<파일>-lock`을 잡아요. 같은
+  프로세스든 다른 프로세스든 두 번째로 열면 `StoreLocked`
+  (`E_STORE_LOCKED`)가 나요. 읽기만 하는 쪽은 `sqlite3`로 읽기 전용으로 열
+  수 있어요. 쓰는 중에 프로세스가 죽어도 마지막으로 커밋된 상태가 남아요.
+- **이전.** `migrate(files_dir, sqlite_path)`는 모든 노트와 그 용어, 사용
+  기록, 출처, 존 사용 기록을 볼트 인덱스 순서대로 한 트랜잭션에 옮겨요.
+  출처가 없는 노트는 `default_source=`를 주지 않으면 `report.refused`에
+  남아요. 옮긴 기억마다 `"via": "migrate"`가 붙은 사실 하나를 쌓아요.
+
+선택 사항인 의미 검색은 이 인터페이스에 들어 있지 않아요. 두 저장소 모두
+표준 라이브러리 코어로 순위를 매겨요.
 
 ## 볼트 레이아웃과 설정
 

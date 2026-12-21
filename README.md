@@ -1390,6 +1390,7 @@ from birkin_mnemosyne import (
     StartupReader,      # verified host startup reads, with task-bound complete reads
     HandoffStore, HandoffScope, HandoffFields,  # immutable scoped session checkpoints
     VaultMemory,        # ergonomic write_note / rezone / digest wrapper
+    MemoryStore, FileStore, SqliteStore, Source, migrate,  # the store seam
     ProfileMemory,      # background-reviewed role-profile persistence
     ProfileReviewError, # invalid reviewer output
     run_curation_pass,  # the safe curation driver
@@ -1408,6 +1409,60 @@ Key `Mnemosyne` methods: `refresh()`,
 `search(query, limit=8, zone=None, expansions=None, labels=None)`,
 `related(slug)`, `record_access(slug)`, `stale()`, `rezone(slug, zone)`,
 `zone_priorities()`, `stats()`.
+
+## SQLite store (optional)
+
+A vault is one way to keep memories. `birkin_mnemosyne.store` puts the five
+memory operations behind one interface, `MemoryStore`, with two stores:
+
+- `FileStore(vault)`: the vault described below, written through the
+  existing calls (`VaultMemory.write_note`, `Mnemosyne.search`, the archive
+  gate, `Mnemosyne.stats`).
+- `SqliteStore(path)`: the same notes in one SQLite file. Standard library
+  only (`sqlite3`, WAL journal, full sync).
+
+```python
+from birkin_mnemosyne import SqliteStore, Source, migrate
+
+src = Source(run="run-42", person="person:ana", scope="org")
+with SqliteStore("org/memory.db") as store:
+    saved = store.remember("Ingress DNS", "external-dns writes the records.",
+                           source=src)
+    store.correct(saved.key, "external-dns with Cloudflare.", source=src)
+    hits = store.recall("ingress dns")          # same hits as Mnemosyne.search
+    store.forget(saved.key, source=src)         # archive via the gate; False if refused
+    store.stats()
+    store.outbox(after=0)                       # staged facts, in commit order
+
+report = migrate("my_vault", "org/memory.db")   # counts; the vault is unchanged
+```
+
+Both stores write the same note bytes and rank with the same engine, so the
+same memories give the same answers: on the retrieval benchmark's fixed
+question set (1,440 queries) a SQLite store, filled directly or migrated,
+returns the vault's notes in the vault's order with the vault's scores.
+
+- **Sources.** Every memory row has `source_run`, `source_person`, `scope`
+  and `created_ms`. `remember`, `correct` and `forget` without a complete
+  `Source` raise `SourceMissing` (`E_SOURCE_MISSING`) and store nothing. In
+  a vault the source is an entry of the note's `sources` list.
+- **Tables.** `memories` (the note bytes and their index entry), `terms`,
+  `uses` and `zone_uses` (the dynamics), `sources`, and `outbox`.
+- **Outbox.** Every save, correction and removal stages one fact (keys,
+  version, zone, source and a SHA-256 of the note, never its text) in the
+  same transaction as the change. A reader follows it by `seq`.
+- **One writer.** An open `SqliteStore` holds `<file>-lock`; a second open,
+  in the same process or another, raises `StoreLocked` (`E_STORE_LOCKED`).
+  Readers may open the file read-only with `sqlite3`. A process killed during
+  a write leaves the last committed state.
+- **Migration.** `migrate(files_dir, sqlite_path)` moves every note, its
+  terms, use counts and sources, and the zone use counts, in one transaction
+  and in the vault's index order. Notes without a source are listed in
+  `report.refused` unless you pass `default_source=`. Each moved memory
+  stages one fact marked `"via": "migrate"`.
+
+The optional semantic leg is not part of this interface; both stores rank
+with the stdlib core.
 
 ## Vault layout and configuration
 
