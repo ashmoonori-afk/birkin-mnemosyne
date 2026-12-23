@@ -11,8 +11,9 @@
   `version` and note metadata.
 - Hermes `birkin_memory_remember` supports `mode="append"` and
   `mode="replace"` with `expected_version`, plus optional `labels` and `zone`.
-  An update keeps the note's title, type, confidence, tags and expiry. Create
-  remains the default and still refuses an existing title.
+  An update keeps the note's type, confidence, tags and expiry, and its title
+  when the note is named by its slug or key. Create remains the default and
+  still refuses an existing title.
 - Hermes `birkin_memory_index_register` adds one explicit, additive and
   idempotent trigger -> document route to the resident INDEX. The first
   registration enables the INDEX when it is off. New notes are not routed
@@ -54,6 +55,13 @@
 
 ### Fixed
 
+- MCP `memory_remember` with `mode="append"` or `mode="replace"` no longer
+  replaces a note's stored title with the slug or key that names the note. A
+  full title is still written, which also repairs a title lost this way.
+- MCP `memory_remember` with `mode="replace"` could replace the body of another
+  note when two notes shared a title, or a title was another note's file name,
+  and both had the same version. MCP and Hermes now refuse such a name before
+  writing and list the keys to use.
 - Hermes `birkin_memory_remember` in create mode refused an existing title only
   when its version was non-zero. An existing versionless note could be
   overwritten. Create now checks the index and the resolved on-disk path before
@@ -73,6 +81,10 @@
   `sources: <url>`.
 - `VaultMemory.add_link` and MCP `memory_get_note` read the header of a file
   that starts with a byte order mark.
+- `VaultMemory.add_link` found the note again by its title before writing. When
+  two notes shared a title, or a title named another note's file, it replaced
+  the other note's body; when a file name and its title differed, it could
+  create a second note. It now writes only the note it read.
 
 ### Measurement
 

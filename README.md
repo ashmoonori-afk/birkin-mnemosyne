@@ -711,7 +711,9 @@ and are not in the pinned v0.9.0 provider or core:
 - `birkin_memory_remember` updates an existing note with `mode="append"` or
   `mode="replace"`. `replace` requires the `expected_version` returned by
   `birkin_memory_get_note`, and stale versions are refused. An update keeps the
-  note's title, type, confidence, tags and expiry. Optional `labels` and `zone`
+  note's type, confidence, tags and expiry. It also keeps the title when you
+  name the note by its slug or key; a full title is written as the note's
+  title. Optional `labels` and `zone`
   are accepted. Create never overwrites an existing title, including a file
   without a stored version.
 - `birkin_memory_index_register` adds one trigger -> document route to the

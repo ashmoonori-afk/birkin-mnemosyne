@@ -388,26 +388,31 @@ class VaultMemory:
         return out[:limit]
 
     def add_link(self, from_title: str, to_title: str) -> bool:
-        text = self.get_note(from_title)
-        if text is None:
-            return False
-        if f"[[{to_title}]]" in text:
+        # One lock and one path: the note that is read is the note written.
+        with VaultLock(self.vault).hold():
+            path = self._find_note(from_title)
+            text = self.get_note(from_title)
+            if path is None or text is None:
+                return False
+            if f"[[{to_title}]]" in text:
+                return True
+            meta, body = frontmatter.parse(text)
+            body = body.rstrip()
+            if "## Related" in body:
+                body += f" · [[{to_title}]]"
+            else:
+                body += f"\n\n## Related\n[[{to_title}]]"
+            try:
+                confidence = float(meta.get("confidence", 0.7) or 0.7)
+            except (TypeError, ValueError):
+                confidence = 0.7
+            # rewrite preserving frontmatter (tags/expiry are kept by _write_note)
+            self._write_note(
+                str(meta.get("title") or path.stem), body,
+                note_type=str(meta.get("type", "topic")), confidence=confidence,
+                path=checked_note_path(
+                    self.vault, path.relative_to(self.vault).as_posix()))
             return True
-        meta, body = frontmatter.parse(text)
-        body = body.rstrip()
-        if "## Related" in body:
-            body += f" · [[{to_title}]]"
-        else:
-            body += f"\n\n## Related\n[[{to_title}]]"
-        try:
-            confidence = float(meta.get("confidence", 0.7) or 0.7)
-        except (TypeError, ValueError):
-            confidence = 0.7
-        # rewrite preserving frontmatter (tags/expiry are kept by write_note)
-        self.write_note(str(meta.get("title") or from_title), body,
-                        note_type=str(meta.get("type", "topic")),
-                        confidence=confidence)
-        return True
 
     # -- palace maintenance --------------------------------------------------
 

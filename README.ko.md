@@ -669,7 +669,8 @@ AND 필터이며 `null`이나 `[]`는 필터를 켜지 않습니다. 설치·활
 - `birkin_memory_remember`는 `mode="append"` 또는 `mode="replace"`로 기존 노트를
   업데이트합니다. `replace`에는 `birkin_memory_get_note`가 반환하는
   `expected_version`이 필요하며 오래된 버전은 거부됩니다. 업데이트는 노트의
-  title, type, confidence, tags, 만료일을 유지합니다. 선택적 `labels`와 `zone`도
+  type, confidence, tags, 만료일을 유지합니다. slug나 키로 노트를 지정하면 제목도
+  유지되고, 전체 제목을 주면 그 제목이 노트의 제목으로 기록됩니다. 선택적 `labels`와 `zone`도
   받습니다. create는 저장된 버전이 없는 파일을 포함해 기존 제목을 절대 덮어쓰지
   않습니다.
 - `birkin_memory_index_register`는 상주 INDEX에 트리거 -> 문서 라우트 하나를
