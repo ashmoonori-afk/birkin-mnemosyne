@@ -658,6 +658,29 @@ AND 필터이며 `null`이나 `[]`는 필터를 켜지 않습니다. 설치·활
 }
 ```
 
+현재 소스는 Hermes 제공자를 확장합니다. 아래 추가 기능은 아직 릴리스되지 않았고
+고정된 v0.9.0 제공자나 코어에는 없습니다.
+
+- `birkin_memory_search`는 MCP와 같은 선택적 쿼리 확장 필드 `synonyms`,
+  `keywords`, `related`, `note_line`을 받고, 각 결과에 `slug`, `path`, `type`,
+  `polarity`, `created`, `updated`를 포함합니다.
+- `birkin_memory_get_note`는 현재 `version`, zone, type, polarity, labels, 날짜,
+  tags, links, sources, 만료일도 반환합니다.
+- `birkin_memory_remember`는 `mode="append"` 또는 `mode="replace"`로 기존 노트를
+  업데이트합니다. `replace`에는 `birkin_memory_get_note`가 반환하는
+  `expected_version`이 필요하며 오래된 버전은 거부됩니다. 업데이트는 노트의
+  title, type, confidence, tags, 만료일을 유지합니다. 선택적 `labels`와 `zone`도
+  받습니다. create는 저장된 버전이 없는 파일을 포함해 기존 제목을 절대 덮어쓰지
+  않습니다.
+- `birkin_memory_index_register`는 상주 INDEX에 트리거 -> 문서 라우트 하나를
+  추가하며, 기존 라우트를 바꾸지 않고 반복 호출해도 결과가 같습니다. 새 노트는
+  자동으로 라우팅되지 않습니다. INDEX가 꺼져 있으면 첫 등록이 INDEX를 켜며, 그
+  뒤 프리페치는 트리거가 작업과 일치하는 문서만 반환합니다.
+- 초기화된 제공자마다 `StartupReader` 하나를 유지합니다. 소스가 바뀌지 않은 반복
+  프리페치는 구성된 컨텍스트를 재사용하지만, 소스 바이트는 매번 다시 읽고
+  검증합니다. Hermes README는 호스트가 초과 크기 회상을 언제 스필하는지도
+  설명합니다.
+
 ### 컨텍스트 비용(측정된 fixture)
 
 등록된 프로젝트 노트 하나와 기존 범위 handoff가 있는 전체 시작 JSON fixture에서
@@ -1020,9 +1043,11 @@ RSS는 작은 표준 라이브러리 전용 부모가 띄운 별도의 새 검�
   제한합니다. 모델 선택은 여전히 배치와 연결 품질에 영향을 줍니다. Python의
   명시적 `purge_expired()` 유지보수 호출은 만료된 노트를 삭제할 수 있으며 MCP로
   노출되지 않습니다.
-- 이전 LongMemEval 검색과 엔드투엔드 QA 하네스는 이 저장소에서 **아직 공개되지
-  않았습니다**. 그 수치는 여기서 생략합니다. 동반 논문은 커밋된 재현 하네스를
-  대신하지 않습니다.
+- 이전 LongMemEval 검색과 엔드투엔드 QA 하네스는 이 저장소에 **공개되지
+  않았습니다**. 별도의 재현 가능한 세션 검색 리더보드(`benchmarks/leaderboard`)가
+  이제 측정된 LongMemEval_S 행을 게시하지만, 이전 엔드투엔드 QA 수치는 여전히
+  생략합니다. [리더보드](https://github.com/ashmoonori-afk/birkin-mnemosyne/blob/main/benchmarks/leaderboard/LEADERBOARD.md)를
+  보세요. 동반 논문은 커밋된 재현 하네스를 대신하지 않습니다.
 
 ## 벤치마크 재현
 

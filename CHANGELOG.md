@@ -4,12 +4,43 @@
 
 ### Added
 
+- Hermes `birkin_memory_search` accepts optional `synonyms`, `keywords`,
+  `related` and `note_line` query-expansion fields. Its hits, and the hits in
+  a prefetch without an INDEX, carry `slug`, `path`, `type`, `polarity`,
+  `created` and `updated`. `birkin_memory_get_note` returns the current
+  `version` and note metadata.
+- Hermes `birkin_memory_remember` supports `mode="append"` and
+  `mode="replace"` with `expected_version`, plus optional `labels` and `zone`.
+  An update keeps the note's title, type, confidence, tags and expiry. Create
+  remains the default and still refuses an existing title.
+- Hermes `birkin_memory_index_register` adds one explicit, additive and
+  idempotent trigger -> document route to the resident INDEX. The first
+  registration enables the INDEX when it is off. New notes are not routed
+  automatically.
 - CLI `mnemosyne search` accepts repeatable `--synonym`, `--keyword` and
   `--related` flags plus `--note-line`.
-- CLI `mnemosyne doctor` prints a read-only JSON health report with note
-  counts, INDEX health, capacity, stale notes and warnings; it exits 1 when
-  the enabled INDEX has orphans, dangling routes or integrity errors, or a
-  capacity budget is exceeded.
+- CLI `mnemosyne doctor` prints a JSON health report with note counts, INDEX
+  health, capacity, stale notes and warnings, and writes nothing into the
+  vault. It exits 1 when the enabled INDEX has orphans, dangling routes or
+  integrity errors, or a capacity budget is exceeded.
+- `py.typed`, PEP 639 license metadata, a ruff CI gate and `CONTRIBUTING.md`.
+
+### Changed
+
+- The Hermes provider keeps one `StartupReader` per initialized provider, so
+  a repeated prefetch with unchanged sources reuses the composed context.
+  Source bytes are still reread and verified every time. Its README documents
+  when the host spills oversized recall.
+- The README's LongMemEval limits now point to the public, reproducible
+  session-retrieval leaderboard instead of saying the earlier numbers are
+  omitted.
+
+### Fixed
+
+- Hermes `birkin_memory_remember` in create mode refused an existing title only
+  when its version was non-zero. An existing versionless note could be
+  overwritten. Create now checks the index and the resolved on-disk path before
+  writing, under the vault lock, and preserves the original bytes.
 
 ## 0.9.0 - 2026-10-31
 
