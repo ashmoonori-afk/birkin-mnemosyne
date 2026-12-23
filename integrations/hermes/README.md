@@ -52,7 +52,9 @@ primary agent context.
   `create` never overwrites an existing title, including a file whose version is
   missing or zero. `replace` requires the `expected_version` returned by
   `birkin_memory_get_note`; a stale version is refused. An update keeps the
-  note's title, type, confidence, tags and expiry. Optional `labels`
+  note's type, confidence, tags and expiry. It also keeps the title when you
+  name the note by its slug or key; a full title is written as the note's
+  title. Optional `labels`
   (`null` keeps or infers, `[]` clears) and `zone` (new notes only) match the
   core writer.
 - `birkin_memory_search`: retrieve ranked snippets with `query`, an optional

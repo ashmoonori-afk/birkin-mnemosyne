@@ -8,7 +8,7 @@ from typing import TypedDict
 from .curation import evaluate_plan
 from .curation_contract import PLAN_VERSION
 from .handoff_transcript import JsonValue as Json
-from .mnemosyne import ARCHIVE_ZONE, Mnemosyne, normalize_zone
+from .mnemosyne import ARCHIVE_ZONE, Mnemosyne, normalize_zone, slug
 from .vault_lock import VaultLock
 from .vault_paths import archived_zone
 
@@ -43,6 +43,33 @@ def exact_note_key(dex: Mnemosyne, note: str) -> str:
         detail = "ambiguous note" if matches else "Note not found"
         raise NoteLifecycleError(f"{detail}: {note!r}; use an exact path or key")
     return matches[0]
+
+
+def require_one_note(dex: Mnemosyne, name: str) -> None:
+    """Refuse a name that fits several notes, before a write replaces a body.
+
+    An exact key names one note, and so does the exact title of the note it
+    resolves to when no other note has that title. Any other name must not also
+    fit another note's title or file name."""
+    entries = dex.entries()
+    if name in entries:
+        return
+    resolved = dex.note_meta(name)
+    titled = [key for key, meta in entries.items() if meta["title"] == name]
+    if resolved is not None and resolved["title"] == name:
+        fits = titled
+    else:
+        wanted = slug(name)
+        titled = [key for key, meta in entries.items() if slug(meta["title"]) == wanted]
+        fits = [key for key, meta in entries.items()
+                if key in titled or slug(Path(meta["rel"]).stem) == wanted]
+    if len(fits) > 1:
+        reason = (f"more than one note has the title {name!r}" if len(titled) > 1
+                  else f"the name {name!r} also fits another note")
+        keys = ", ".join(f"{key!r} ({entries[key]['rel']})" for key in sorted(fits))
+        raise NoteLifecycleError(
+            f"{reason}; nothing was written. Use the key of the note you read "
+            f"as the title: {keys}")
 
 
 def forget_note(

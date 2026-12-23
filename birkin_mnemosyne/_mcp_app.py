@@ -37,11 +37,11 @@ from .memory_index import JsonValue, MemoryIndex, MemoryIndexError
 from .memory_index_integrity import check_index
 from .memory_index_migration import split_note
 from .mnemosyne import ARCHIVE_ZONE, expansion_weights, normalize_zone, slug, tokenize
-from .note_lifecycle import forget_note, restore_note
+from .note_lifecycle import forget_note, require_one_note, restore_note
 from .review_journal import ReviewError
 from .startup import StartupError, StartupReader
 from .vault_lock import LOCK_FILE, VaultLock
-from .vault_paths import archived_zone
+from .vault_paths import archived_zone, checked_note_path
 
 __all__ = ["LOCK_FILE", "VaultLock", "create_server"]
 
@@ -441,7 +441,8 @@ def create_server(vault: Path, *, evidence_required: bool = False,
 
         Safe by default: mode="create" never overwrites an existing note.
         Omitted type/tags/confidence are kept from the existing note on
-        append/replace. `labels` (normalized 'namespace:value' pairs) is
+        append/replace, and so is its title when you name the note by slug;
+        a full title is written as the note's title. `labels` (normalized 'namespace:value' pairs) is
         stored in the note's frontmatter: None keeps the note's labels or
         infers suggestions, '[]' explicitly clears them. Returns
         near-duplicate candidates found before the write so you can link
@@ -490,6 +491,11 @@ def create_server(vault: Path, *, evidence_required: bool = False,
             if mode == "replace" and expected_version is None:
                 raise ToolError("mode='replace' requires expected_version "
                                 "(the version from memory_get_note)")
+            if mode == "replace":
+                try:
+                    require_one_note(dex, title)
+                except ValueError as exc:
+                    raise ToolError(str(exc)) from exc
             if existing is not None:
                 note_type = note_type or existing["type"]
                 clean_tags = clean_tags or None   # None keeps the stored tags
@@ -500,8 +506,10 @@ def create_server(vault: Path, *, evidence_required: bool = False,
                 relative = dex.resolve_rel(candidate)
                 assert relative is not None
                 duplicate_paths.append((vault / relative, similarity))
+            if existing is not None and title in (s, _title_slug(title)):
+                title = existing["title"]   # named by key or slug, not retitled
             try:
-                path = mem.write_note(
+                path = mem._write_note(
                     title, body, note_type=note_type or "topic",
                     tags=clean_tags, links=clean_links, source=clean_source,
                     labels=(list(clean_labels) if clean_labels is not None
@@ -509,7 +517,9 @@ def create_server(vault: Path, *, evidence_required: bool = False,
                     append=mode == "append", ttl_days=ttl_days,
                     polarity=polarity, zone=new_zone,
                     confidence=0.7 if confidence is None else confidence,
-                    expected_version=expected_version)
+                    expected_version=expected_version,
+                    path=(checked_note_path(vault, existing["rel"])
+                          if existing is not None else None))
             except VersionMismatchError as exc:
                 raise ToolError(f"{exc}; re-read with memory_get_note") from exc
             except ValueError as exc:
