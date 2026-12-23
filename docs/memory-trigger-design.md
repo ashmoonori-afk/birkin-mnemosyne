@@ -269,8 +269,8 @@ Commands from a committed product tree:
 
 ```bash
 .venv/bin/python -m pytest -q
-.venv/bin/python -m benchmarks.memory_index.run --output /home/hp/work/mn-trigger/evidence/index-after.json
-.venv/bin/python -m benchmarks.memory_triggers.run --output /home/hp/work/mn-trigger/evidence/triggers-after.json
+.venv/bin/python -m benchmarks.memory_index.run --output <work-dir>/mn-trigger/evidence/index-after.json
+.venv/bin/python -m benchmarks.memory_triggers.run --output <work-dir>/mn-trigger/evidence/triggers-after.json
 ```
 
 Keep the existing frozen author fixtures, scorer, protocol, and legacy

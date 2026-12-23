@@ -2,7 +2,7 @@
   "revision": "876ad40159399666f11642cfcfaab536c2d8e9fc",
   "python": "3.14.4",
   "platform": "Linux-6.18.33.2-microsoft-standard-WSL2-x86_64-with-glibc2.43",
-  "model_cache": "/home/hp/work/mn-readme-results/model-cache",
+  "model_cache": "<work-dir>/mn-readme-results/model-cache",
   "scope": "10 fresh starts per cell; first 300 frozen test queries, warm.",
   "rows": [
     {

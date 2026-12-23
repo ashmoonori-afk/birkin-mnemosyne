@@ -13,6 +13,10 @@ search notes. Notes stay readable, greppable and diffable; an optional MCP
 server connects the vault to agent clients, and an opt-in semantic mode adds
 meaning-based retrieval.
 
+## 0.9.1: safer updates, and Hermes can correct a note
+
+An update no longer cuts the text of a hand-written note, and it keeps header fields such as `aliases` or `status` that you added yourself. Creating a note through Hermes can no longer overwrite one you have. Hermes can now append to and replace a note, widen a search and register a note in the INDEX. `mnemosyne doctor` reports the health of a vault, and an optional SQLite store keeps the same notes in one file. See the [release notes](https://github.com/ashmoonori-afk/birkin-mnemosyne/blob/main/docs/releases/0.9.1.md), including who should check their notes.
+
 ## 0.9.0: reversible note cleanup in Hermes
 
 The Hermes provider adds `birkin_memory_forget` and `birkin_memory_restore`: both preview by default, move a note to or from `_archive` only with `confirm=true`, and never delete files. Recall and ranking are unchanged, and the Hermes provider still needs no API key or network call.
@@ -40,7 +44,7 @@ a model requirement or turn labels into ranking terms.
 Requires Python >= 3.10. Install from PyPI:
 
 ```bash
-pip install "birkin-mnemosyne==0.9.0"
+pip install "birkin-mnemosyne==0.9.1"
 ```
 
 From a checkout, the existing development and benchmark commands are:
@@ -58,12 +62,12 @@ not enable semantic retrieval. See below for explicit semantic preparation.
 
 ## Quick start for agent users
 
-The commands below ship in 0.9.0. Install the published MCP extra to connect
+The commands below ship in 0.9.1. Install the published MCP extra to connect
 your agent; a source checkout is not required.
 Give your coding agent a memory, then check from a terminal what it stored:
 
 ```bash
-pip install "birkin-mnemosyne[mcp]==0.9.0"
+pip install "birkin-mnemosyne[mcp]==0.9.1"
 claude mcp add --scope user mnemosyne -- mnemosyne-mcp --vault ~/mnemosyne
 
 # Start a new agent session and ask it to remember a note titled
@@ -87,9 +91,9 @@ Repeat `--label` to require every label (AND). Filtering happens before ranking
 or pagination; `list` reports `label_counts` for all matching notes, not just
 the returned page.
 
-The current source also adds a read-only `mnemosyne doctor` health report and
-repeatable `--synonym`, `--keyword`, `--related` and `--note-line` flags on
-`mnemosyne search`; these are unreleased and not in the 0.9.0 quick start above.
+Since 0.9.1 there is also a read-only `mnemosyne doctor` health report, and
+`mnemosyne search` accepts repeatable `--synonym`, `--keyword` and `--related`
+flags plus `--note-line`.
 `doctor` reports note counts, INDEX routes, capacity and stale notes as JSON
 and exits 1 when an enabled INDEX has orphans, dangling routes or integrity
 errors, or a capacity budget is exceeded. The search flags use the same
@@ -196,10 +200,9 @@ mem.search(
 ```
 
 The query's own words weigh 1.0, and a note that contains all of them stays
-first. Over MCP the same four fields are parameters of `memory_search`; the
-current source's `mnemosyne search` also accepts them as repeatable
-`--synonym`, `--keyword` and `--related` flags plus `--note-line`
-(unreleased). On
+first. Over MCP the same four fields are parameters of `memory_search`; since
+0.9.1 `mnemosyne search` also accepts them as repeatable `--synonym`,
+`--keyword` and `--related` flags plus `--note-line`. On
 the benchmark's test split at 10,000 notes, expansions written by two models
 that saw only the question moved paraphrase MRR from 0.204 to 0.981 and
 0.952. Questions and expansions are both model-written, so read that as an
@@ -466,7 +469,7 @@ Suggestions are inferred from the source bytes and INDEX routing state only
   English**, so unknown Latin text stays without a `lang:` label
 - a `type: project` note derives its `project:` value from title/path, and a
   `type: person` note derives `person:` likewise
-- the first path directory → `zone:`; imported candidates also get the
+- the note's folder, as its complete parent path → `zone:`; imported candidates also get the
   original relative path → `source:` and the source format → `format:`
 
 ### CLI: preview, apply, replace, undo
@@ -700,8 +703,7 @@ Install, selection and lifecycle follow the existing 0.7.0 guidance in the
 }
 ```
 
-The current source extends the Hermes provider. These additions are unreleased
-and are not in the pinned v0.9.0 provider or core:
+Since 0.9.1 the Hermes provider can do more:
 
 - `birkin_memory_search` accepts the optional MCP query details `synonyms`,
   `keywords`, `related` and `note_line`, and each hit includes `slug`, `path`,
@@ -710,7 +712,8 @@ and are not in the pinned v0.9.0 provider or core:
   polarity, labels, dates, tags, links, sources and expiry.
 - `birkin_memory_remember` updates an existing note with `mode="append"` or
   `mode="replace"`. `replace` requires the `expected_version` returned by
-  `birkin_memory_get_note`, and stale versions are refused. An update keeps the
+  `birkin_memory_get_note`, and stale versions are refused. An edit made
+  by hand does not change the version and is not noticed. An update keeps the
   note's type, confidence, tags and expiry. It also keeps the title when you
   name the note by its slug or key; a full title is written as the note's
   title. Optional `labels` and `zone`
@@ -1502,7 +1505,7 @@ returns the vault's notes in the vault's order with the vault's scores.
   and in the vault's index order. Notes without a source are listed in
   `report.refused` unless you pass `default_source=`. Each moved memory
   stages one fact marked `"via": "migrate"`. A note that cannot be read
-  stops the migration. INDEX routes and handoffs stay in the vault.
+  stops the migration. Stop other writers to the vault first. INDEX routes and handoffs stay in the vault.
 
 The optional semantic leg is not part of this interface; both stores rank
 with the stdlib core.
@@ -1588,7 +1591,7 @@ repeated cache rebuilding. MCP path and evidence settings are listed in the
 
 ## Upstream contributions
 
-Gwanghoon started this work because he was unhappy with how agent harnesses
+@ashmoonori-afk started this work because he was unhappy with how agent harnesses
 and agent memory handled Korean. He ran an agent team to investigate the
 gaps, test changes and contribute fixes upstream rather than keep them only
 in his own setup. Findings from birkin-mnemosyne's retrieval work and its

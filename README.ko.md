@@ -12,6 +12,10 @@ BM25 검색, 사용 기반 감쇠(decay)와 영역(zone) 우선순위, 그리고
 MCP 서버가 볼트를 에이전트 클라이언트에 연결하고, 옵트인 의미 모드(opt-in
 semantic mode)가 의미 기반 검색을 더해 줍니다.
 
+## 0.9.1: 노트를 더 안전하게 고치고, Hermes에서도 고칠 수 있어요
+
+노트를 업데이트할 때 직접 쓴 글이 잘리지 않고, 직접 추가한 `aliases`나 `status` 같은 머리말 항목도 그대로 남아요. Hermes에서 노트를 새로 만들 때 기존 노트를 덮어쓰지 않아요. 이제 Hermes에서 노트에 덧붙이거나 내용을 바꾸고, 검색을 넓히고, 노트를 INDEX에 등록할 수 있어요. `mnemosyne doctor`는 볼트 상태를 알려 주고, 원하면 같은 노트를 SQLite 파일 하나에 보관할 수도 있어요. 노트를 확인해 봐야 하는 경우는 [릴리스 노트](https://github.com/ashmoonori-afk/birkin-mnemosyne/blob/main/docs/releases/0.9.1.md)에 있어요.
+
 ## 0.9.0: Hermes에서 노트를 보관하고 되돌릴 수 있어요
 
 Hermes 제공자에 `birkin_memory_forget`과 `birkin_memory_restore`가 생겼어요. 기본은 미리보기이고 `confirm=true`일 때만 노트를 `_archive`로 옮기거나 되돌리며, 파일을 지우지는 않아요. 검색과 순위는 그대로이고 Hermes 제공자는 여전히 API 키나 네트워크 없이 동작해요.
@@ -39,7 +43,7 @@ Hermes 제공자에 `birkin_memory_forget`과 `birkin_memory_restore`가 생겼�
 Python >= 3.10이 필요합니다. PyPI에서 설치하세요:
 
 ```bash
-pip install "birkin-mnemosyne==0.9.0"
+pip install "birkin-mnemosyne==0.9.1"
 ```
 
 체크아웃 상태에서 쓰는 개발·벤치마크 명령은 다음과 같습니다:
@@ -57,12 +61,12 @@ pip install -e ".[semantic]"     # 선택 사항인 의미 기반 검색
 
 ## 에이전트 사용자를 위한 빠른 시작
 
-아래 명령은 0.9.0에 포함됩니다. 배포된 MCP 추가 패키지를 설치하면
+아래 명령은 0.9.1에 포함됩니다. 배포된 MCP 추가 패키지를 설치하면
 소스 체크아웃 없이 에이전트에 연결할 수 있습니다.
 코딩 에이전트에 기억을 연결하고, 무엇을 저장했는지 터미널에서 확인하세요:
 
 ```bash
-pip install "birkin-mnemosyne[mcp]==0.9.0"
+pip install "birkin-mnemosyne[mcp]==0.9.1"
 claude mcp add --scope user mnemosyne -- mnemosyne-mcp --vault ~/mnemosyne
 
 # 새 에이전트 세션을 열고 "Release checklist"라는 제목으로
@@ -85,9 +89,8 @@ mnemosyne --vault ~/mnemosyne show release-checklist
 페이지 나누기 전에 필터링하며, `list`의 `label_counts`는 현재 페이지가 아닌
 조건에 맞는 전체 메모의 라벨 수를 반환합니다.
 
-현재 소스는 읽기 전용 `mnemosyne doctor` 상태 보고서와 `mnemosyne search`의
-반복 가능한 `--synonym`, `--keyword`, `--related`, `--note-line` 플래그도
-추가합니다. 이 기능들은 아직 릴리스되지 않았고 위 0.9.0 빠른 시작에는 없습니다.
+0.9.1부터 읽기 전용 상태 보고서 `mnemosyne doctor`가 있고, `mnemosyne search`는
+반복 가능한 `--synonym`, `--keyword`, `--related` 플래그와 `--note-line`을 받습니다.
 `doctor`는 노트 수, INDEX 라우트, 용량, 오래된 노트를 JSON으로 보고하며, 켜진
 INDEX에 고아 문서·대상 없는 라우트·무결성 오류가 있거나 용량 예산을 넘으면
 종료 코드 1을 반환합니다. 검색 플래그는 검색 시점에 쿼리 확장에서 설명하는
@@ -107,8 +110,8 @@ INDEX에 고아 문서·대상 없는 라우트·무결성 오류가 있거나 �
 ## 첫 실행 (First run)
 
 v0.7.0부터 `mnemosyne init`은 파일을 바꾸지 않고 첫 정리 계획을
-보여줍니다. 표준 라이브러리만 쓰는 코어로 동작하며 모델이나 API 키가
-필요하지 않습니다:
+보여줍니다. 표준 라이브러리만 쓰는 코어로 오프라인에서 동작하며 모델이나 API
+키가 필요하지 않습니다:
 
 ```bash
 mnemosyne init --vault my_vault
@@ -190,9 +193,9 @@ mem.search(
 ```
 
 쿼리 자체 단어의 가중치는 1.0이며, 그 단어를 모두 포함한 노트가 1위를
-유지합니다. MCP에서는 같은 네 필드가 `memory_search`의 파라미터입니다. 현재
-소스의 `mnemosyne search`도 같은 네 필드를 반복 가능한 `--synonym`,
-`--keyword`, `--related` 플래그와 `--note-line`으로 받습니다(미릴리스).
+유지합니다. MCP에서는 같은 네 필드가 `memory_search`의 파라미터입니다. 0.9.1부터
+`mnemosyne search`도 같은 네 필드를 반복 가능한 `--synonym`, `--keyword`,
+`--related` 플래그와 `--note-line`으로 받습니다.
 벤치마크 테스트 분할(10,000개 노트)에서 질문만 본 두 모델이 쓴 확장이
 패러프레이즈 MRR을 0.204에서 0.981과 0.952로 올렸습니다. 질문과 확장 모두
 모델이 작성했으므로 상한선으로 읽어 주세요:
@@ -397,6 +400,11 @@ JSON-RPC 프레이밍은 제외합니다. 과거 비공개 스냅샷과는 다�
 질문어가 아니고 순위를 올리는 점수 텍스트에도 들어가지 않습니다. 태그·타이틀·
 본문이 검색되는 방식은 변하지 않습니다.
 
+순수한 추론·편집 기능은 `birkin_mnemosyne.labels`(`read_labels`,
+`suggest_labels`, `annotate_labels`)에 있습니다. `birkin_mnemosyne.labeling`의
+`plan_labels`와 `run_labeling`은 그 위에서 볼트 입출력과 저널을 맡고, 쓰기와
+검색은 `VaultMemory.write_note`와 `search()`에 연결되어 있습니다.
+
 ### 형식과 정규화
 
 라벨은 첫 콜론으로 나뉜 비어 있지 않은 네임스페이스와 값입니다. 저장 시에는
@@ -404,13 +412,14 @@ NFC 정규화, 바깥 공백 제거, **네임스페이스 소문자화**, 정렬
 적용되며 **값의 대소문자·철자는 보존**됩니다. `Project:Zed`는 `project:Zed`로
 저장되므로 서로 다른 프로젝트 값이 조용히 합쳐지지 않습니다. 네임스페이스는
 소문자 ASCII `[a-z][a-z0-9_-]*`, 값은 비어 있지 않고 제어 문자가 없어야
-합니다.
+합니다. 형식이 잘못된 명시적 라벨은 걸러 내지 않고 `LabelError`로 거부합니다.
 
 `labels` 필드는 사용자가 소유합니다. `[]`(명시적 빈 필드)도 소유된 값이며,
 `labels=None`(또는 생략)은 기존 라벨을 그대로 유지하되 **필드가 전혀 없을
 때만** 결정적 제안을 추가합니다. 명시적 목록을 넘기면 검사된 교체이고, `[]`는
 제거입니다. 이미 있는 유효한 수동 라벨은 바이트나 순서를 고치려고 자동으로
-다시 쓰지 않습니다.
+다시 쓰지 않습니다. 머리말을 편집할 때는 `labels:` 필드만 바꾸거나 추가하며, 다른
+바이트, 주석, BOM, 줄바꿈 방식, 본문은 모두 그대로 둡니다.
 
 ### 결정적 제안(모델 없음)
 
@@ -422,13 +431,13 @@ NFC 정규화, 바깥 공백 제거, **네임스페이스 소문자화**, 정렬
   `[[entity:...]]`
 - 실제 ISO 달력 날짜 — `created`/`updated`/`date`/`dates`와 본문의 ISO 날짜
   언급(`date:YYYY-MM-DD`). 현재 시계는 추론 입력이 아닙니다
-- 언어 — 명시적 `language`/`lang`이 우선하고, 없으면 제한된 스크립트·어휘
-  증거로 보수적으로 감지합니다(한글 → `lang:ko`, 가나 → `lang:ja` 등).
+- 언어 — 명시적 `language`/`lang`이 우선하고, 없으면 문자 종류만 보고
+  보수적으로 감지합니다(한글 → `lang:ko`, 가나 → `lang:ja` 등).
   **라틴 문자 텍스트만으로는 영어라고 추론하지 않으며**, 알 수 없는 라틴
   텍스트에는 `lang:` 라벨이 붙지 않습니다
 - `project` 유형 노트는 타이틀/경로에서, `person` 유형 노트는 타이틀/경로에서
   값을 유도합니다
-- 경로의 첫 디렉터리 → `zone:`, 해당 경로에 이미 묶인 정확한 INDEX 트리거 →
+- 노트가 있는 폴더의 전체 경로 → `zone:`, 해당 경로에 이미 묶인 정확한 INDEX 트리거 →
   `topic:`
 - 가져온 파일(import)은 원본 상대 경로 → `source:`, 원본 형식 → `format:`
 
@@ -514,7 +523,8 @@ mnemosyne --vault my_vault label --path notes/alpha.md \
 ### init --import: 외부 파일·디렉터리 가져오기
 
 `init --import`는 볼트 밖의 `.md`/`.txt`/`.json` 파일 하나 또는 디렉터리를
-가져옵니다. 숨김 파일, `_archive`, 다른 확장자는 제외됩니다. 미리보기 후
+가져옵니다. 숨김 파일, `_archive`, 다른 확장자와 볼트와 겹치는 경로는
+제외하거나 거부합니다. 미리보기 후
 `--apply`로 적용하고, `--group-by-label`은 옵트인입니다:
 
 ```bash
@@ -658,8 +668,7 @@ AND 필터이며 `null`이나 `[]`는 필터를 켜지 않습니다. 설치·활
 }
 ```
 
-현재 소스는 Hermes 제공자를 확장합니다. 아래 추가 기능은 아직 릴리스되지 않았고
-고정된 v0.9.0 제공자나 코어에는 없습니다.
+0.9.1부터 Hermes 제공자에서 다음 기능을 쓸 수 있습니다.
 
 - `birkin_memory_search`는 MCP와 같은 선택적 쿼리 확장 필드 `synonyms`,
   `keywords`, `related`, `note_line`을 받고, 각 결과에 `slug`, `path`, `type`,
@@ -668,7 +677,8 @@ AND 필터이며 `null`이나 `[]`는 필터를 켜지 않습니다. 설치·활
   tags, links, sources, 만료일도 반환합니다.
 - `birkin_memory_remember`는 `mode="append"` 또는 `mode="replace"`로 기존 노트를
   업데이트합니다. `replace`에는 `birkin_memory_get_note`가 반환하는
-  `expected_version`이 필요하며 오래된 버전은 거부됩니다. 업데이트는 노트의
+  `expected_version`이 필요하며 오래된 버전은 거부됩니다. 손으로 고친 내용은
+  버전을 바꾸지 않으므로 알아차리지 못합니다. 업데이트는 노트의
   type, confidence, tags, 만료일을 유지합니다. slug나 키로 노트를 지정하면 제목도
   유지되고, 전체 제목을 주면 그 제목이 노트의 제목으로 기록됩니다. 선택적 `labels`와 `zone`도
   받습니다. create는 저장된 버전이 없는 파일을 포함해 기존 제목을 절대 덮어쓰지
@@ -1436,7 +1446,7 @@ SQLite 저장소와 볼트에서 옮긴 SQLite 저장소 모두 볼트와 같은
   기록, 출처, 존 사용 기록을 볼트 인덱스 순서대로 한 트랜잭션에 옮겨요.
   출처가 없는 노트는 `default_source=`를 주지 않으면 `report.refused`에
   남아요. 옮긴 기억마다 `"via": "migrate"`가 붙은 사실 하나를 쌓아요. 읽을 수
-  없는 노트가 있으면 이전을 멈춰요. INDEX 라우트와 handoff는 볼트에 남아요.
+  없는 노트가 있으면 이전을 멈춰요. 볼트에 쓰는 다른 프로그램은 먼저 멈춰 주세요. INDEX 라우트와 handoff는 볼트에 남아요.
 
 선택 사항인 의미 검색은 이 인터페이스에 들어 있지 않아요. 두 저장소 모두
 표준 라이브러리 코어로 순위를 매겨요.
@@ -1521,7 +1531,7 @@ MCP 경로와 증거 설정은 [MCP 서버 레퍼런스](#mcp-서버claude-code-
 
 ## 업스트림 기여
 
-광훈은 에이전트 하네스와 에이전트 메모리가 한국어를 다루는 방식이 마음에 들지
+@ashmoonori-afk는 에이전트 하네스와 에이전트 메모리가 한국어를 다루는 방식이 마음에 들지
 않아 이 작업을 시작했습니다. 에이전트 팀을 돌려 격차를 조사하고 변경을
 테스트한 뒤, 자신의 환경에만 두지 않고 업스트림으로 기여했습니다.
 birkin-mnemosyne 검색 작업과 메모리 어댑터의 발견이 아래 프로젝트들의

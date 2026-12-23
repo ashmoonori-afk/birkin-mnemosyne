@@ -60,21 +60,21 @@ dedicated final-head worktree; it cannot edit the implementation.
    `.venv/bin/python -m pip install -e ".[dev,mcp,semantic]" tiktoken==0.14.0`.
    PASS: successful install. Environment removed at finish.
 2. Prepare model explicitly in task-owned cache:
-   `MNEMOSYNE_MODEL_CACHE=/home/hp/work/mn-readme-results/model-cache HF_HOME=/home/hp/work/mn-readme-results/hf-cache .venv/bin/python -m birkin_mnemosyne.semantic`.
+   `MNEMOSYNE_MODEL_CACHE=<work-dir>/mn-readme-results/model-cache HF_HOME=<work-dir>/mn-readme-results/hf-cache .venv/bin/python -m birkin_mnemosyne.semantic`.
    PASS: pinned model prepared successfully; preserve measured cache sizes
    in evidence and remove task-owned caches after all tests/runs.
 3. Frozen INDEX:
    `.venv/bin/python -m benchmarks.round4.run --check-inputs-only`
-   `.venv/bin/python -m benchmarks.memory_index.run --output /home/hp/work/mn-readme-results/evidence/index-main.json`.
+   `.venv/bin/python -m benchmarks.memory_index.run --output <work-dir>/mn-readme-results/evidence/index-main.json`.
    PASS: inputs unchanged, both answer sets 12/12, byte-perfect reconstruction,
    runner cleanup reports removed temporary vaults. Record main product tree.
 4. Public task delivery:
-   `.venv/bin/python -m benchmarks.memory_triggers.run --output /home/hp/work/mn-readme-results/evidence/triggers-main.json`.
+   `.venv/bin/python -m benchmarks.memory_triggers.run --output <work-dir>/mn-readme-results/evidence/triggers-main.json`.
    PASS: all 16 frozen cases full-body correct/verified, all 480 routes retained,
    empty negatives; exact output records costs and extras, temporary vault cleanup.
 5. Retrieval + expansion + semantic:
-   `.venv/bin/python benchmarks/retrieval/bench_retrieval.py --engines bm25 hybrid expanded-claude expanded-gpt --sizes 160 1000 10000 --json /home/hp/work/mn-readme-results/evidence/retrieval-main.json --install-size --install-extras semantic`.
-   Then `.venv/bin/python benchmarks/retrieval/compare.py /home/hp/work/mn-readme-results/evidence/retrieval-main.json /home/hp/work/mn-readme-results/evidence/retrieval-main.json --engine-before bm25 --engine-after hybrid`
+   `.venv/bin/python benchmarks/retrieval/bench_retrieval.py --engines bm25 hybrid expanded-claude expanded-gpt --sizes 160 1000 10000 --json <work-dir>/mn-readme-results/evidence/retrieval-main.json --install-size --install-extras semantic`.
+   Then `.venv/bin/python benchmarks/retrieval/compare.py <work-dir>/mn-readme-results/evidence/retrieval-main.json <work-dir>/mn-readme-results/evidence/retrieval-main.json --engine-before bm25 --engine-after hybrid`
    and same with `--engine-after expanded-claude` / `expanded-gpt`.
    PASS: successful test-split reports for all authors/languages/sizes with
    unchanged fixtures/configuration; no missing semantic engine fallback.
@@ -113,7 +113,7 @@ dedicated final-head worktree; it cannot edit the implementation.
 
 ## Evidence and report
 
-Evidence root: /home/hp/work/mn-readme-results/evidence/.
+Evidence root: <work-dir>/mn-readme-results/evidence/.
 Notepad: /tmp/ulw-20261011-140613.cj7cIo.md.
 Owner report: append-only <owner-status-file>.
 Record exact commands, SHA, pass/fail, output paths, cleanup and reviewer model.
@@ -178,7 +178,7 @@ README-to-release sequence. Order is now:
 1. README PR73, already merged at bfe0a9ac18d75e954f664b9a75fe0202102738b4;
    its main CI run 38115332935 passed all 21 jobs.
 2. First-run onboarding in one separate PR, developed in
-   /home/hp/work/mn-readme-results/onboarding, not the release WIP checkout.
+   <work-dir>/mn-readme-results/onboarding, not the release WIP checkout.
    Extend the existing memory_index_cli dispatcher and expose mnemosyne init.
    Scan/import plain Markdown, report existing review-question candidates,
    normalize safely, build deterministic topic documents plus retained INDEX,

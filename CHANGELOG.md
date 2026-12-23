@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.9.1 - 2026-12-24
 
 ### Added
 
@@ -13,7 +13,7 @@
   `mode="replace"` with `expected_version`, plus optional `labels` and `zone`.
   An update keeps the note's type, confidence, tags and expiry, and its title
   when the note is named by its slug or key. Create remains the default and
-  still refuses an existing title.
+  still refuses a title whose file name or key is taken.
 - Hermes `birkin_memory_index_register` adds one explicit, additive and
   idempotent trigger -> document route to the resident INDEX. The first
   registration enables the INDEX when it is off. New notes are not routed
@@ -57,11 +57,14 @@
 
 - MCP `memory_remember` with `mode="append"` or `mode="replace"` no longer
   replaces a note's stored title with the slug or key that names the note. A
-  full title is still written, which also repairs a title lost this way.
+  full title is still written, which repairs a title lost this way if the file
+  name matches it and no other file has that name.
 - MCP `memory_remember` with `mode="replace"` could replace the body of another
   note when two notes shared a title, or a title was another note's file name,
   and both had the same version. MCP and Hermes now refuse such a name before
-  writing and list the keys to use.
+  writing and list the keys to use. A title spelled exactly like a key is still
+  accepted. If no file name matches the title, the message only says that there
+  is no such note.
 - Hermes `birkin_memory_remember` in create mode refused an existing title only
   when its version was non-zero. An existing versionless note could be
   overwritten. Create now checks the index and the resolved on-disk path before
@@ -71,11 +74,12 @@
   line of exactly `---` opens a header now.
 - An update keeps the header fields it does not write itself, a type of your own
   and a single `tags: work` or `sources: <url>`. They were dropped or reset before.
+  `VaultMemory.write_note` still resets your own type to `topic` unless you pass it.
 - One note with a YAML list at the indentation of its key, or with a header that
   mixes a list and keys, stopped every operation on the vault. The first is read
-  now, but an update of it is refused until you indent the list; the second is
-  indexed by its text, an update of it is refused, and the review questions skip
-  it.
+  now, but an append or replace is refused until you indent the list; the second
+  is indexed by its text, an append or replace is refused, and the review
+  questions skip it. A link added by `memory_curate` is still written below the text.
 - An update keeps tags in a list that goes on over indented lines or ends with a
   comment, and every comment line of the header. A review merge keeps a single
   `sources: <url>`.
