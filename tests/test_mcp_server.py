@@ -17,7 +17,7 @@ pytest.importorskip("mcp")
 from mcp import Client, StdioServerParameters
 from mcp.types import TextContent
 
-from birkin_mnemosyne import mnemosyne
+from birkin_mnemosyne import frontmatter, mnemosyne
 from birkin_mnemosyne._mcp_app import LOCK_FILE, create_server
 
 
@@ -818,3 +818,79 @@ def test_review_questions_return_body_previews_not_full_bodies(tmp_path):
         assert note["sources"]
         assert note["title"]
     assert "Reviews precede release." in question["question"]
+
+
+def _stored_title(path):
+    return frontmatter.parse(path.read_text(encoding="utf-8"))[0]["title"]
+
+
+@pytest.mark.parametrize("mode", ["append", "replace"])
+@pytest.mark.parametrize("stored, given, after", [
+    ("Ana Lee", "ana-lee", "Ana Lee"),   # the slug names the note
+    ("ana-lee", "Ana Lee", "Ana Lee"),   # a full title heals a damaged note
+])
+def test_update_title_rule(tmp_path, mode, stored, given, after):
+    note = tmp_path / "people" / "ana-lee.md"
+    note.parent.mkdir(parents=True)
+    note.write_text(f"---\ntitle: {stored}\nversion: 1\n---\n\nOne.\n", encoding="utf-8")
+    remember(tmp_path, given, "Two.", mode=mode, expected_version=1)
+    assert _stored_title(note) == after
+    assert "Two." in note.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("mode", ["append", "replace"])
+def test_update_by_path_key_keeps_the_title_and_the_other_note(tmp_path, mode):
+    paths = [tmp_path / zone / "plan.md" for zone in ("alpha", "beta")]
+    for path in paths:
+        path.parent.mkdir(parents=True)
+        path.write_text("---\ntitle: The plan\nversion: 1\n---\n\nOne.\n", encoding="utf-8")
+    os.utime(paths[0], (1, 1))   # beta is newer, so alpha has the path key
+    other, given = paths[1].read_bytes(), "alpha/plan"
+    remember(tmp_path, given, "Two.", mode=mode, expected_version=1)
+    assert _stored_title(paths[0]) == "The plan"
+    assert "Two." in paths[0].read_text(encoding="utf-8")
+    assert paths[1].read_bytes() == other
+
+
+AMBIGUOUS = [
+    # (named file, its title, its key), (other file, title, key), reason
+    (("alpha/plan.md", "Plan", "alpha/plan"), ("beta/plan.md", "Plan", "plan"),
+     "more than one note has the title 'Plan'"),
+    (("old-name.md", "Deploy", "old-name"), ("ops/deploy.md", "Deploy steps", "deploy"),
+     "the name 'Deploy' also fits another note"),
+]
+
+
+def _two_notes(vault, *notes):
+    paths = []
+    for age, (rel, title, _) in enumerate(notes, 1):   # the last one is the newest
+        path = vault / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f"---\ntitle: {title}\nversion: 1\n---\n\nText of {rel}\n",
+                        encoding="utf-8")
+        os.utime(path, (age, age))
+        paths.append(path)
+    return paths
+
+
+@pytest.mark.parametrize("named, other, reason", AMBIGUOUS)
+def test_replace_refuses_a_name_that_fits_two_notes(tmp_path, named, other, reason):
+    paths = _two_notes(tmp_path, named, other)
+    before = [path.read_bytes() for path in paths]
+    message = err(tmp_path, "memory_remember", {
+        "title": named[1], "body": "New.", "mode": "replace", "expected_version": 1})
+    assert reason in message
+    for rel, _, key in (named, other):
+        assert f"{key!r} ({rel})" in message
+    assert [path.read_bytes() for path in paths] == before
+    # A key still works. The newest note first: it stays the owner of its short key.
+    for path, (_, _, key) in zip(paths[::-1], (other, named)):
+        remember(tmp_path, key, "New.", mode="replace", expected_version=1)
+        assert "New." in path.read_text(encoding="utf-8")
+
+
+def test_replace_by_the_only_exact_title_ignores_a_file_name(tmp_path):
+    other, named = _two_notes(tmp_path, ("alpha/plan.md", "Alpha", ""), ("beta/plan.md", "Plan", ""))
+    before, key = other.read_bytes(), "Plan"
+    remember(tmp_path, key, "New.", mode="replace", expected_version=1)
+    assert "New." in named.read_text(encoding="utf-8") and other.read_bytes() == before

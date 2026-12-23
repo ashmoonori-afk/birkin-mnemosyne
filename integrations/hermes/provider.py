@@ -19,16 +19,18 @@ from birkin_mnemosyne.hermes_schema import tool_schemas
 from birkin_mnemosyne.label_values import LabelError, normalize_labels
 from birkin_mnemosyne.memory import VaultMemory, VersionMismatchError
 from birkin_mnemosyne.memory_index import MemoryIndex, MemoryIndexError
+from birkin_mnemosyne.mnemosyne import slug
 from birkin_mnemosyne.note_lifecycle import (
     MutationResult,
     NoteLifecycleError,
     exact_note_key,
     forget_note,
+    require_one_note,
     restore_note,
 )
 from birkin_mnemosyne.startup import StartupReader
 from birkin_mnemosyne.vault_lock import VaultLock
-from birkin_mnemosyne.vault_paths import archived_zone
+from birkin_mnemosyne.vault_paths import archived_zone, checked_note_path
 
 ToolArguments: TypeAlias = dict[str, Json]
 ToolSchema: TypeAlias = dict[str, Json]
@@ -364,16 +366,19 @@ class VaultProvider:
                         "expected_version",
                         "mode='replace' requires expected_version "
                         "(the version from birkin_memory_get_note)")
-            if existing is not None and memory.dex.key_for(
-                    existing["title"]) == memory.dex.key_for(title):
-                title = existing["title"]   # a slug names the note; it does not retitle it
+                if mode == "replace":
+                    require_one_note(memory.dex, title)
+            if existing is not None and title in (memory.dex.key_for(title), slug(title)):
+                title = existing["title"]   # named by key or slug, not retitled
             try:
-                path = memory.write_note(
+                path = memory._write_note(
                     title, body, source="hermes", append=mode == "append",
                     note_type=existing["type"] if existing is not None else "topic",
                     confidence=existing["confidence"] if existing is not None else 0.7,
                     labels=list(labels) if labels is not None else None,
-                    zone=zone, expected_version=expected_version)
+                    zone=zone, expected_version=expected_version,
+                    path=(checked_note_path(memory.vault, existing["rel"])
+                          if existing is not None else None))
             except VersionMismatchError as exc:
                 if mode != "create":
                     raise InvalidArgument(
