@@ -37,14 +37,15 @@ separate vault. A default profile is not consulted when another profile is activ
 
 ## Use
 
-The 0.9.0 provider exposes six memory-provider tools. The two cleanup tools,
-`birkin_memory_forget` and `birkin_memory_restore`, are new in 0.9.0; plugin
-0.8.0 and earlier have only the first four. Like `birkin_memory_remember`, the
-cleanup tools run only in a primary agent context.
-
-The append/replace update, the query-expansion fields and the metadata returned
-by search and `get_note` are unreleased: use the matching provider and core
-source from this checkout for them.
+The current provider and core source expose seven memory-provider tools. The
+pinned v0.9.0 installation has six: `birkin_memory_index_register`, the
+append/replace update, the query-expansion fields and the metadata returned by
+search and `get_note` are unreleased, so use the matching provider and core
+source from this checkout for them. The two cleanup tools,
+`birkin_memory_forget` and `birkin_memory_restore`, were added in 0.9.0. The
+write tools (`birkin_memory_remember`, `birkin_memory_forget`,
+`birkin_memory_restore` and `birkin_memory_index_register`) run only in a
+primary agent context.
 
 - `birkin_memory_remember`: create a durable note with `title` and `body`, or
   update an existing note with `mode="append"` / `"replace"`. The default
@@ -67,6 +68,15 @@ source from this checkout for them.
   and expiry.
 - `birkin_memory_index`: read the resident INDEX or expand a complete `topic`
   copied from its topic map.
+- `birkin_memory_index_register`: add one exact `trigger` -> `document` route
+  to the resident INDEX. Registration is additive and idempotent, accepts a
+  vault-relative path or note slug, and never removes a route. New notes are
+  not routed automatically: register one when it should appear in the
+  always-loaded map and task prefetch. The first registration **enables the
+  INDEX** in a vault where it is off, like the MCP `memory_index_register`, and
+  no tool turns it off. From then on prefetch returns only documents whose
+  trigger matches the task; unrouted notes stay reachable with
+  `birkin_memory_search`.
 - `birkin_memory_forget`: archive one exact `note`, with an optional `reason`.
   Preview by default; only `confirm=true` moves the file.
 - `birkin_memory_restore`: restore an archived `note` to `zone` (default `inbox`).
@@ -152,6 +162,8 @@ document and its complete topic view. The system prompt retains every topic;
 an empty prefetch never removes that map. Budget warnings do not evict entries.
 Managed startup verification reports INDEX drift when registered source bytes
 change; the warning does not remove routes or silently rewrite the INDEX.
+New notes are not routed automatically; use `birkin_memory_index_register`
+(or the library/MCP registration surface) when a note should join the INDEX.
 
 Ask Hermes to remember a synthetic fact, then recall it in a new session.
 Unmatched searches return no results. Invalid arguments return an error without

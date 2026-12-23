@@ -133,6 +133,30 @@ def tool_schemas() -> list[dict[str, Json]]:
             },
         },
         {
+            "name": "birkin_memory_index_register",
+            "description": (
+                "Add one trigger -> document route to the always-loaded INDEX. "
+                "Registration is additive and idempotent; a new note is not routed "
+                "automatically. The first registration enables the INDEX when it is "
+                "off, and there is no tool to turn it off: from then on automatic "
+                "recall returns only documents whose trigger matches the task, and "
+                "unrouted notes are found with birkin_memory_search."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "trigger": {"type": "string", "minLength": 1, "maxLength": 200},
+                    "document": {
+                        "type": "string", "minLength": 1, "maxLength": 500,
+                        "description": "Vault-relative path or note slug.",
+                    },
+                    "max_tokens": {"type": ["integer", "null"], "minimum": 1},
+                },
+                "required": ["trigger", "document"],
+                "additionalProperties": False,
+            },
+        },
+        {
             "name": "birkin_memory_get_note",
             "description": "Read a local note by title/slug, exact indexed vault-relative path or registered INDEX path.",
             "parameters": {

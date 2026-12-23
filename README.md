@@ -702,6 +702,10 @@ and are not in the pinned v0.9.0 provider or core:
   note's title, type, confidence, tags and expiry. Optional `labels` and `zone`
   are accepted. Create never overwrites an existing title, including a file
   without a stored version.
+- `birkin_memory_index_register` adds one trigger -> document route to the
+  resident INDEX, additively and idempotently. New notes are not routed
+  automatically. The first registration enables the INDEX when it is off;
+  prefetch then returns only documents whose trigger matches the task.
 
 ### Context cost (measured fixture)
 

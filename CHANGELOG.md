@@ -13,6 +13,10 @@
   `mode="replace"` with `expected_version`, plus optional `labels` and `zone`.
   An update keeps the note's title, type, confidence, tags and expiry. Create
   remains the default and still refuses an existing title.
+- Hermes `birkin_memory_index_register` adds one explicit, additive and
+  idempotent trigger -> document route to the resident INDEX. The first
+  registration enables the INDEX when it is off. New notes are not routed
+  automatically.
 - `py.typed`, PEP 639 license metadata, a ruff CI gate and `CONTRIBUTING.md`.
 
 ### Changed
