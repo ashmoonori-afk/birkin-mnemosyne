@@ -757,7 +757,8 @@ class SqliteStore:
             key = rel.rsplit("/", 1)[-1][:-3]
             doc = _compose_note(
                 None, rel=rel, title=title, body=body, note_type=note_type,
-                tags=tags, label_replacement=None, links=None, confidence=0.7,
+                given_type=note_type, tags=tags, label_replacement=None,
+                links=None, confidence=0.7,
                 source=src.entry(at), append=False, ttl_days=None,
                 polarity=None, expected_version=None, evidence_required=False,
                 index_topics=tuple, now=when)
@@ -808,7 +809,8 @@ class SqliteStore:
                                                     None, None, None)
             doc = _compose_note(
                 bytes(old_doc), rel=e["rel"], title=title, body=body,
-                note_type=note_type, tags=None, label_replacement=None,
+                note_type=note_type, given_type=e["type"], tags=None,
+                label_replacement=None,
                 links=None, confidence=e["confidence"],
                 source=src.entry(at), append=False, ttl_days=None,
                 polarity=None, expected_version=expected_version,

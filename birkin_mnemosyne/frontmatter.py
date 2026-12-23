@@ -20,22 +20,37 @@ from typing import Any
 
 
 def split_frontmatter(text: str) -> tuple[str, str]:
-    """Return (frontmatter_text, body). No frontmatter -> ('', text)."""
+    """Return (frontmatter_text, body). No frontmatter -> ('', text).
+
+    Only a first line of exactly ``---`` opens a header: ``-----`` or
+    ``--- 3 May ---`` is the note's own text. A leading BOM is dropped."""
+    text = text.removeprefix("\ufeff")
     if not text.startswith("---"):
         return "", text
     lines = text.splitlines()
+    if lines[0].rstrip() != "---":
+        return "", text
     for i in range(1, len(lines)):
         if lines[i].strip() == "---":
             return "\n".join(lines[1:i]), "\n".join(lines[i + 1:])
     return "", text
 
 
-def parse(text: str) -> tuple[dict[str, Any], str]:
-    """Parse a full SKILL.md string into (meta, body)."""
+def parse(text: str, *, strict: bool = False) -> tuple[dict[str, Any], str]:
+    """Parse a full SKILL.md string into (meta, body).
+
+    A header that mixes a list and keys at one level has no reading: it gives
+    no metadata, or a ValueError when ``strict`` (before a rewrite)."""
     fm, body = split_frontmatter(text)
     if not fm:
         return {}, body
-    meta = _parse_block(fm.splitlines(), 0, 0)[0] or {}
+    try:
+        meta = _parse_block(fm.splitlines(), 0, 0)[0] or {}
+    except (AttributeError, TypeError) as exc:
+        if strict:
+            raise ValueError("the note's header mixes a list and keys; "
+                             "repair it by hand first") from exc
+        meta = {}
     if not isinstance(meta, dict):
         meta = {}
     return meta, body
@@ -82,6 +97,25 @@ _INT_RE = re.compile(r"-?(?:0|[1-9]\d*)")
 _FLOAT_RE = re.compile(r"-?(?:0|[1-9]\d*)\.\d+")
 
 
+def _without_comment(s: str) -> str:
+    """One line of an inline list without its trailing comment. A ``#`` inside
+    a quoted item is text."""
+    quote, esc = "", False
+    for i, ch in enumerate(s):
+        if quote:
+            if esc:
+                esc = False
+            elif ch == "\\" and quote == '"':
+                esc = True
+            elif ch == quote:
+                quote = ""
+        elif ch in "\"'" and s[:i].rstrip()[-1:] in ("", "[", ","):
+            quote = ch
+        elif ch == "#" and (i == 0 or s[i - 1].isspace()):
+            return s[:i].rstrip()
+    return s
+
+
 def _parse_value(s: str) -> Any:
     s = s.strip()
     if len(s) >= 2 and s[0] in "\"'" and s[-1] == s[0]:
@@ -122,7 +156,7 @@ def _parse_block(lines: list[str], i: int, base: int):
     result: Any = None
     while i < len(lines):
         raw = lines[i]
-        if not raw.strip():
+        if not raw.strip() or raw.lstrip().startswith("#"):   # blank or comment
             i += 1
             continue
         ind = _indent(raw)
@@ -155,9 +189,22 @@ def _parse_block(lines: list[str], i: int, base: int):
         key = key.strip()
         val = val.strip()
         if val:
-            result[key] = _parse_value(val)
             i += 1
+            if val.startswith("[") and not val.endswith("]"):
+                # A comment follows the list, or it goes on over indented lines.
+                val = _without_comment(val)
+                while not val.endswith("]") and i < len(lines) and lines[i][:1].isspace():
+                    val = f"{val} {_without_comment(lines[i].strip())}".rstrip()
+                    i += 1
+            result[key] = _parse_value(val)
         else:
-            sub, i = _parse_block(lines, i + 1, ind + 1)
+            end = i + 1
+            while end < len(lines) and (
+                    not lines[end].strip() or lines[end].lstrip().startswith("#")
+                    or _indent(lines[end]) > ind
+                    or _indent(lines[end]) == ind and lines[end].lstrip().startswith("- ")):
+                end += 1   # a list may sit at the indentation of its key
+            sub, _ = _parse_block(lines[i + 1:end], 0, ind)
             result[key] = {} if sub is None else sub
+            i = end
     return result, i

@@ -48,6 +48,10 @@ from .memory_index import MemoryIndex
 
 VALID_TYPES = {"person", "project", "preference", "fact", "topic", "session"}
 VALID_POLARITIES = {"positive", "negative"}
+# Header fields a write composes itself; every other field is kept verbatim.
+OWNED_FIELDS = frozenset((
+    b"title", b"type", b"created", b"updated", b"confidence", b"polarity",
+    b"version", b"sources", b"tags", b"labels", b"expires_at"))
 
 # Per-slug write locks: two channel threads can write the same note concurrently
 # (the gateway runs LLM turns outside its global lock), so serialize a note's
@@ -271,6 +275,7 @@ class VaultMemory:
         """:meth:`write_note` with two seams for the store layer: ``now``
         dates the write and its recorded use (default: the clock), and
         ``path`` names the note file instead of resolving it from ``title``."""
+        given_type = note_type
         note_type, title, tags, source, label_replacement = _write_args(
             title, note_type, tags, source, labels)
         # Serialize the read->check->write for this note so concurrent writers
@@ -290,7 +295,8 @@ class VaultMemory:
 
             data = _compose_note(
                 p.read_bytes() if p.is_file() else None, rel=rel,
-                title=title, body=body, note_type=note_type, tags=tags,
+                title=title, body=body, note_type=note_type,
+                given_type=given_type, tags=tags,
                 label_replacement=label_replacement, links=links,
                 confidence=confidence, source=source, append=append,
                 ttl_days=ttl_days, polarity=polarity,
@@ -486,7 +492,7 @@ def _write_args(title: str, note_type: str, tags: list[str] | None,
 
 
 def _compose_note(old_bytes: bytes | None, *, rel: str, title: str, body: str,
-                  note_type: str, tags: list[str] | None,
+                  note_type: str, given_type: str, tags: list[str] | None,
                   label_replacement: tuple[str, ...] | None,
                   links: list[str] | None, confidence: float,
                   source: str | None, append: bool, ttl_days: int | None,
@@ -496,8 +502,9 @@ def _compose_note(old_bytes: bytes | None, *, rel: str, title: str, body: str,
                   now: datetime | None) -> bytes:
     """The bytes of a note after one write, from its previous bytes (None for
     a new note) and the arguments of :meth:`VaultMemory.write_note`, already
-    passed through :func:`_write_args`. Pure apart from the clock (``now``
-    None) and ``index_topics``, which is called only when labels are
+    passed through :func:`_write_args`; ``given_type`` is the type before
+    that, so an update can keep a type of the user's own. Pure apart from the
+    clock (``now`` None) and ``index_topics``, which is called only when labels are
     suggested; every store writes the bytes this returns."""
     today = date.today() if now is None else now.date()
     created = today.isoformat()
@@ -509,25 +516,25 @@ def _compose_note(old_bytes: bytes | None, *, rel: str, title: str, body: str,
     existing_labels: tuple[str, ...] | None = None
     existing_label_line: str | None = None
     existing_expiry: str | None = None
+    other_fields = ""
     if old_bytes is not None:
         # Raw bytes keep the label field's exact values; read_labels
         # rejects malformed label metadata before any rewrite.
-        existing_labels = read_labels(old_bytes)
         old = old_bytes.decode("utf-8-sig")
-        meta, old_body = frontmatter.parse(old)
+        meta, old_body = frontmatter.parse(old, strict=True)
+        existing_labels = read_labels(old_bytes)
         if existing_labels is not None and label_replacement is None:
             scan = label_frontmatter.inspect(old_bytes)
             assert scan.labels_index is not None
             existing_label_line = scan.lines[scan.labels_index].decode("utf-8")
-        created = str(meta.get("created", created))
-        old_sources = meta.get("sources")
-        if isinstance(old_sources, list):
-            sources = [_one_line(s) for s in old_sources]
+        other_fields = label_frontmatter.other_fields(old_bytes, OWNED_FIELDS)
+        if given_type == meta.get("type"):
+            note_type = given_type
+        created = str(meta.get("created") or created)
+        sources = _listed(meta.get("sources"))
         existing_body = old_body.strip()
         existing_polarity = str(meta.get("polarity") or "") or None
-        old_tags = meta.get("tags")
-        if isinstance(old_tags, list):
-            existing_tags = [_one_line(t) for t in old_tags]
+        existing_tags = _listed(meta.get("tags"))
         existing_expiry = str(meta.get("expires_at") or "") or None
         try:
             existing_version = int(meta.get("version") or 0)
@@ -591,7 +598,7 @@ def _compose_note(old_bytes: bytes | None, *, rel: str, title: str, body: str,
             title=title, note_type=note_type, created=created,
             updated=updated, confidence=confidence, sources=sources,
             tags=note_tags, expires_at=expires_at, polarity=pol,
-            version=existing_version + 1) + body + "\n"
+            version=existing_version + 1, other_fields=other_fields) + body + "\n"
         label_values = suggest_labels(
             probe.encode("utf-8"),
             LabelContext(path=rel, index_topics=index_topics()))
@@ -604,7 +611,7 @@ def _compose_note(old_bytes: bytes | None, *, rel: str, title: str, body: str,
         updated=updated, confidence=confidence,
         sources=sources, tags=note_tags, expires_at=expires_at,
         polarity=pol, version=existing_version + 1,
-        labels_line=labels_line)
+        labels_line=labels_line, other_fields=other_fields)
     return (fm + body + "\n").encode("utf-8")
 
 
@@ -614,6 +621,13 @@ _LINE_BREAKS_RE = re.compile(r"[\x00-\x1f\x7f-\x85\u2028\u2029]+")
 def _one_line(value: object) -> str:
     """Collapse newlines/control characters to one space."""
     return _LINE_BREAKS_RE.sub(" ", str(value)).strip()
+
+
+def _listed(value: object) -> list[str]:
+    """The items of a list field; one plain value (``tags: work``) is one item."""
+    if value in (None, "", {}):
+        return []
+    return [_one_line(v) for v in (value if isinstance(value, list) else [value])]
 
 
 def _yaml_str(value: object) -> str:
@@ -630,7 +644,8 @@ def _compose_frontmatter(*, title: str, note_type: str, created: str,
                          expires_at: str | None = None,
                          polarity: str = "positive",
                          version: int = 1,
-                         labels_line: str = "") -> str:
+                         labels_line: str = "",
+                         other_fields: str = "") -> str:
     src = ", ".join(_yaml_str(s) for s in sources)
     tg = ", ".join(_yaml_str(t) for t in tags)
     ttl_line = f"expires_at: {expires_at}\n" if expires_at else ""
@@ -647,6 +662,7 @@ def _compose_frontmatter(*, title: str, note_type: str, created: str,
         f"tags: [{tg}]\n"
         + labels_line
         + ttl_line
+        + other_fields
         + "---\n\n"
     )
 

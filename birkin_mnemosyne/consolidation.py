@@ -24,7 +24,7 @@ from typing import Literal
 from . import frontmatter
 from .capacity import CapacityBudget, retire_candidates
 from .consolidation_questions import score_pairs
-from .memory import _one_line, _yaml_str
+from .memory import _listed, _one_line, _yaml_str
 from .mnemosyne import ARCHIVE_ZONE, Mnemosyne, tokenize
 from .review_journal import Change, Receipt, ReviewError, commit, undo_receipt
 from .vault_lock import VaultLock
@@ -268,7 +268,7 @@ class Consolidation:
                 path = self.vault / relative
                 raw = path.read_bytes()
                 try:
-                    parsed, body = frontmatter.parse(raw.decode("utf-8"))
+                    parsed, body = frontmatter.parse(raw.decode("utf-8"), strict=True)
                 except (UnicodeError, ValueError):
                     skipped.append(relative)
                     continue
@@ -446,16 +446,12 @@ def _version(value: object) -> int:
 def _merged(survivor: bytes, retired: bytes, body: str) -> bytes:
     """Retain survivor metadata, union source evidence; retired bytes are kept."""
     text = survivor.decode("utf-8")
-    parsed, _ = frontmatter.parse(text)
-    retired_meta, _ = frontmatter.parse(retired.decode("utf-8"))
+    parsed, _ = frontmatter.parse(text, strict=True)
+    retired_meta, _ = frontmatter.parse(retired.decode("utf-8"), strict=True)
     meta: dict[str, str | int | float | bool | None | list[str]] = parsed
     other: dict[str, str | int | float | bool | None | list[str]] = retired_meta
-    own_sources = meta.get("sources")
-    retired_sources = other.get("sources")
-    sources = list(dict.fromkeys([
-        *(own_sources if isinstance(own_sources, list) else []),
-        *(retired_sources if isinstance(retired_sources, list) else []),
-    ]))
+    sources = list(dict.fromkeys([*_listed(meta.get("sources")),
+                                  *_listed(other.get("sources"))]))
     header, _ = frontmatter.split_frontmatter(text)
     lines = header.splitlines()
     for key, value in (
