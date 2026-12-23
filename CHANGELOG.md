@@ -4,6 +4,11 @@
 
 ### Added
 
+- Hermes `birkin_memory_remember` supports `mode="append"` and
+  `mode="replace"` with `expected_version`, plus optional `labels` and `zone`.
+  An update keeps the note's title, type, confidence, tags and expiry. Create
+  remains the default and still refuses an existing title. `birkin_memory_get_note` returns the
+  current `version`, slug, path, zone and labels.
 - `py.typed`, PEP 639 license metadata, a ruff CI gate and `CONTRIBUTING.md`.
 
 ### Changed
@@ -11,6 +16,13 @@
 - The README's LongMemEval limits now point to the public, reproducible
   session-retrieval leaderboard instead of saying the earlier numbers are
   omitted.
+
+### Fixed
+
+- Hermes `birkin_memory_remember` in create mode refused an existing title only
+  when its version was non-zero. An existing versionless note could be
+  overwritten. Create now checks the index and the resolved on-disk path before
+  writing, under the vault lock, and preserves the original bytes.
 
 ## 0.9.0 - 2026-10-31
 

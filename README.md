@@ -688,6 +688,18 @@ Install, selection and lifecycle follow the existing 0.7.0 guidance in the
 }
 ```
 
+The current source extends the Hermes provider. These additions are unreleased
+and are not in the pinned v0.9.0 provider or core:
+
+- `birkin_memory_get_note` also returns the current `version`, slug, path, zone
+  and labels.
+- `birkin_memory_remember` updates an existing note with `mode="append"` or
+  `mode="replace"`. `replace` requires the `expected_version` returned by
+  `birkin_memory_get_note`, and stale versions are refused. An update keeps the
+  note's title, type, confidence, tags and expiry. Optional `labels` and `zone`
+  are accepted. Create never overwrites an existing title, including a file
+  without a stored version.
+
 ### Context cost (measured fixture)
 
 On a representative synthetic fixture — a full startup JSON with one

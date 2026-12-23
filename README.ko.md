@@ -648,6 +648,17 @@ AND 필터이며 `null`이나 `[]`는 필터를 켜지 않습니다. 설치·활
 }
 ```
 
+현재 소스는 Hermes 제공자를 확장합니다. 아래 추가 기능은 아직 릴리스되지 않았고
+고정된 v0.9.0 제공자나 코어에는 없습니다.
+
+- `birkin_memory_get_note`는 현재 `version`, slug, path, zone, labels도 반환합니다.
+- `birkin_memory_remember`는 `mode="append"` 또는 `mode="replace"`로 기존 노트를
+  업데이트합니다. `replace`에는 `birkin_memory_get_note`가 반환하는
+  `expected_version`이 필요하며 오래된 버전은 거부됩니다. 업데이트는 노트의
+  title, type, confidence, tags, 만료일을 유지합니다. 선택적 `labels`와 `zone`도
+  받습니다. create는 저장된 버전이 없는 파일을 포함해 기존 제목을 절대 덮어쓰지
+  않습니다.
+
 ### 컨텍스트 비용(측정된 fixture)
 
 등록된 프로젝트 노트 하나와 기존 범위 handoff가 있는 전체 시작 JSON fixture에서
