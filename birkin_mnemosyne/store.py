@@ -436,7 +436,9 @@ else:
 
 def _hold_writer_lock(path: Path) -> int:
     """Lock ``<file>-lock`` for as long as the store is open. The operating
-    system drops the lock when the process ends, killed or not."""
+    system drops the lock when the process ends, killed or not. Symlinks are
+    resolved, as SQLite does, so every name of the file shares one lock."""
+    path = path.resolve()
     fd = os.open(path.with_name(path.name + "-lock"),
                  os.O_RDWR | os.O_CREAT, 0o600)
     try:

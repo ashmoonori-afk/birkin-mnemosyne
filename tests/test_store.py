@@ -563,3 +563,14 @@ def test_a_reader_follows_the_outbox_while_the_writer_is_open(
         finally:
             reader.close()
     assert seen == [(1, "remember")] and after == [(2, "remember")]
+
+
+def test_a_symlink_to_the_file_shares_its_writer_lock(tmp_path: Path) -> None:
+    alias = tmp_path / "alias.db"
+    try:
+        alias.symlink_to(tmp_path / "memory.db")
+    except OSError:
+        pytest.skip("symlinks unavailable")
+    with SqliteStore(tmp_path / "memory.db"):
+        with pytest.raises(StoreLocked):
+            SqliteStore(alias)
