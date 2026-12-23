@@ -38,20 +38,34 @@ separate vault. A default profile is not consulted when another profile is activ
 ## Use
 
 The current provider and core source expose seven memory-provider tools. The
-`birkin_memory_index_register` tool below is unreleased: use the matching
-provider and core source from this checkout; the pinned v0.9.0 installation has
-six tools. The two cleanup tools, `birkin_memory_forget` and
-`birkin_memory_restore`, were added in 0.9.0. The write tools
-(`birkin_memory_remember`, `birkin_memory_forget`, `birkin_memory_restore` and
-`birkin_memory_index_register`) run only in a primary agent context.
+pinned v0.9.0 installation has six: `birkin_memory_index_register`, the
+append/replace update, the query-expansion fields and the metadata returned by
+search and `get_note` are unreleased, so use the matching provider and core
+source from this checkout for them. The two cleanup tools,
+`birkin_memory_forget` and `birkin_memory_restore`, were added in 0.9.0. The
+write tools (`birkin_memory_remember`, `birkin_memory_forget`,
+`birkin_memory_restore` and `birkin_memory_index_register`) run only in a
+primary agent context.
 
-- `birkin_memory_remember`: create a durable note with `title` and `body`. An existing
-  title cannot be overwritten.
+- `birkin_memory_remember`: create a durable note with `title` and `body`, or
+  update an existing note with `mode="append"` / `"replace"`. The default
+  `create` never overwrites an existing title, including a file whose version is
+  missing or zero. `replace` requires the `expected_version` returned by
+  `birkin_memory_get_note`; a stale version is refused. An update keeps the
+  note's title, type, confidence, tags and expiry. Optional `labels`
+  (`null` keeps or infers, `[]` clears) and `zone` (new notes only) match the
+  core writer.
 - `birkin_memory_search`: retrieve ranked snippets with `query`, an optional
   `limit` from 1 to 20, and an optional `labels` array. `labels` is an AND
   filter: every `namespace:value` entry must be carried by the note; `null`
-  or `[]` leaves recall unfiltered.
-- `birkin_memory_get_note`: read the full body of a selected `title`.
+  or `[]` leaves recall unfiltered. Optional `synonyms`, `keywords`, `related`
+  and `note_line` widen the query at search time exactly like the MCP
+  `memory_search` fields; nothing is stored and a search without them ranks as
+  before. Hits also carry `slug`, `path`, `type`, `polarity`, `created` and
+  `updated`.
+- `birkin_memory_get_note`: read the full body of a selected `title` and its
+  current `version`, zone, type, polarity, labels, dates, tags, links, sources
+  and expiry.
 - `birkin_memory_index`: read the resident INDEX or expand a complete `topic`
   copied from its topic map.
 - `birkin_memory_index_register`: add one exact `trigger` -> `document` route
@@ -180,10 +194,12 @@ become ranking boosts.
 }
 ```
 
-`birkin_memory_remember` keeps its `title` + `body` schema; its writes go
-through the same core as the library examples below, so a new note without a
-labels field gains deterministic label suggestions (including its zone from
-the note's directory and its created date) and can be recalled by them.
+`birkin_memory_remember` writes through the same core as the library examples
+below. A new note without a `labels` argument gains deterministic label
+suggestions (including its zone from the note's directory and its created
+date) and can be recalled by them; pass an explicit `labels` array to set
+project or language labels instead. `mode="append"` keeps the existing labels
+when `labels` is omitted, and `labels=[]` clears them.
 
 The provider stores notes with `VaultMemory`; the same calls are available to
 Python code against the same vault:
