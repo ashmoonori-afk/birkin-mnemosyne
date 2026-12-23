@@ -4,11 +4,15 @@
 
 ### Added
 
+- Hermes `birkin_memory_search` accepts optional `synonyms`, `keywords`,
+  `related` and `note_line` query-expansion fields. Its hits, and the hits in
+  a prefetch without an INDEX, carry `slug`, `path`, `type`, `polarity`,
+  `created` and `updated`. `birkin_memory_get_note` returns the current
+  `version` and note metadata.
 - Hermes `birkin_memory_remember` supports `mode="append"` and
   `mode="replace"` with `expected_version`, plus optional `labels` and `zone`.
   An update keeps the note's title, type, confidence, tags and expiry. Create
-  remains the default and still refuses an existing title. `birkin_memory_get_note` returns the
-  current `version`, slug, path, zone and labels.
+  remains the default and still refuses an existing title.
 - `py.typed`, PEP 639 license metadata, a ruff CI gate and `CONTRIBUTING.md`.
 
 ### Changed

@@ -691,8 +691,11 @@ Install, selection and lifecycle follow the existing 0.7.0 guidance in the
 The current source extends the Hermes provider. These additions are unreleased
 and are not in the pinned v0.9.0 provider or core:
 
-- `birkin_memory_get_note` also returns the current `version`, slug, path, zone
-  and labels.
+- `birkin_memory_search` accepts the optional MCP query details `synonyms`,
+  `keywords`, `related` and `note_line`, and each hit includes `slug`, `path`,
+  `type`, `polarity`, `created` and `updated`.
+- `birkin_memory_get_note` also returns the current `version`, zone, type,
+  polarity, labels, dates, tags, links, sources and expiry.
 - `birkin_memory_remember` updates an existing note with `mode="append"` or
   `mode="replace"`. `replace` requires the `expected_version` returned by
   `birkin_memory_get_note`, and stale versions are refused. An update keeps the
