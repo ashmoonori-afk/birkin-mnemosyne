@@ -81,6 +81,10 @@
   `sources: <url>`.
 - `VaultMemory.add_link` and MCP `memory_get_note` read the header of a file
   that starts with a byte order mark.
+- `VaultMemory.add_link` found the note again by its title before writing. When
+  two notes shared a title, or a title named another note's file, it replaced
+  the other note's body; when a file name and its title differed, it could
+  create a second note. It now writes only the note it read.
 
 ### Measurement
 

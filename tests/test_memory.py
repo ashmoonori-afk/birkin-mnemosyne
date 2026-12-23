@@ -1,3 +1,5 @@
+import os
+
 import config
 import pytest
 from birkin_mnemosyne import VaultMemory, frontmatter
@@ -40,6 +42,53 @@ def test_add_link():
 
 def _meta(m, title):
     return frontmatter.parse(m.get_note(title))[0]
+
+
+def _raw_note(m, rel, title, body, mtime):
+    path = m.vault / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"---\ntitle: {title}\nversion: 1\n---\n\n{body}\n", encoding="utf-8")
+    os.utime(path, (mtime, mtime))
+    return path
+
+
+@pytest.mark.parametrize("rel, title, name, other_rel, other_title", [
+    # two notes share a title; the older one is named by its path key
+    ("alpha/plan.md", "Plan", "alpha/plan", "beta/plan.md", "Plan"),
+    # the title names the file of another note
+    ("old-name.md", "Deploy", "old-name", "ops/deploy.md", "Deploy steps"),
+])
+def test_add_link_writes_only_the_note_it_read(rel, title, name, other_rel, other_title):
+    m = _mem()
+    note = _raw_note(m, rel, title, "Named body.", 1)
+    other = _raw_note(m, other_rel, other_title, "Other body.", 2)
+    before = other.read_bytes()
+    assert m.add_link(name, "Target") is True
+    assert other.read_bytes() == before
+    text = note.read_text(encoding="utf-8")
+    assert "Named body." in text and "[[Target]]" in text
+    assert frontmatter.parse(text)[0]["title"] == title
+
+
+def test_add_link_creates_no_second_note_when_file_and_title_differ():
+    m = _mem()
+    note = _raw_note(m, "old-name.md", "Deploy", "Named body.", 1)
+    assert m.add_link("old-name", "Target") is True
+    assert [p for p in m.vault.rglob("*.md")] == [note]
+    assert "[[Target]]" in note.read_text(encoding="utf-8")
+
+
+def test_add_link_by_path_key_does_not_title_the_note_with_the_key():
+    m = _mem()
+    for mtime, rel in enumerate(("alpha/plan.md", "beta/plan.md"), 1):
+        path = m.vault / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f"Text of {rel}\n", encoding="utf-8")
+        os.utime(path, (mtime, mtime))
+    assert m.add_link("alpha/plan", "Target") is True
+    text = (m.vault / "alpha/plan.md").read_text(encoding="utf-8")
+    assert frontmatter.parse(text)[0]["title"] == "plan"
+    assert "Text of alpha/plan.md" in text
 
 
 def test_add_link_keeps_tags_and_expiry():
