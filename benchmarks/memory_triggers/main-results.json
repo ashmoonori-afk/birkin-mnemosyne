@@ -2,7 +2,7 @@
   "mode": "task-aware",
   "fixture_sha256": "a482f7f3af566c392aa6ca2cf7890f6ce48adfcb8e133571adcfc3d52a3936de",
   "product": {
-    "product_root": "/home/hp/work/mn-readme-results/repo/birkin_mnemosyne",
+    "product_root": "<work-dir>/mn-readme-results/repo/birkin_mnemosyne",
     "product_source_sha256": "79a27de688835f2c45140e0b818b2766c75aa5bc804cc1c2a6f4f7926be6b95d",
     "revision": "876ad40159399666f11642cfcfaab536c2d8e9fc",
     "committed_product_tree": "df17e621b752702765d37fd5a995fa4d3a986923"

@@ -1,12 +1,10 @@
 # Release maintenance checklist
 
 Every release ships three things: a version bump with docs, a PyPI publish
-through the existing manual tag/workflow process, and a landing-site redeploy
-from the `site/` static root. **Nothing below changes the publishing process**:
-PyPI releases stay a manual tag followed by the `release` workflow, and the
-site stays one Vercel project. The checklist only makes the required steps
-explicit so a release cannot ship with stale docs, missing notes, or an
-unverified site.
+that starts when the GitHub release is published, and a landing-site redeploy
+from the `site/` static root. The site stays one Vercel project. The checklist
+only makes the required steps explicit so a release cannot ship with stale docs,
+missing notes, or an unverified site.
 
 ## 1. Version bump
 
@@ -76,15 +74,16 @@ The static root is `site/` and the destination is the existing Vercel project
       exactly — `release.yml` fails the build otherwise) and push the tag:
       `git tag -a v<version> -m "v<version>" && git push origin v<version>`.
       Do not move an existing published tag.
-- [ ] Run the `release` workflow from Actions on the tag ref
-      (workflow_dispatch). It builds the sdist/wheel with `python -m build`,
-      checks them with `python -m twine check --strict`, verifies the wheel
+- [ ] Create the GitHub release for `v<version>` with the prepared notes.
+      Publishing it starts the `release` workflow: do not also run the workflow
+      by hand, because PyPI refuses the second upload. Use workflow_dispatch
+      on the tag ref only if that run did not start. It builds the sdist/wheel
+      with `python -m build`, checks them with `python -m twine check --strict`, verifies the wheel
       version equals `pyproject.toml` and the tag, smoke-installs the wheel
       into a fresh venv and runs the test suite against the installed wheel,
       then publishes to PyPI through the Trusted Publisher (OIDC).
 - [ ] Confirm the build **and** publish jobs both complete; the `build` job
       finishing is not a release.
-- [ ] Create the GitHub release for `v<version>` with the prepared notes.
 - [ ] After the merge, **only then** promote the verified preview to
       production in the `birkin-mnemosyne` project
       (`npx -y vercel@latest promote <verified-preview-url>`).

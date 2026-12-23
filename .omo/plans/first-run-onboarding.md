@@ -210,7 +210,7 @@ existing handled-failure recovery, not a new multi-file power-loss promise.
 - Exercise the installed console alias and old CLI/module dispatcher with
   no API keys; use existing native Windows/Linux/macOS CI matrices.
 
-Final evidence stays in /home/hp/work/mn-readme-results/evidence/.
+Final evidence stays in <work-dir>/mn-readme-results/evidence/.
 One complete onboarding PR, independent exact-head GPT-6.1 Sol APPROVE,
 all CI green, --match-head-commit, green merged main, and owned QA cleanup
 are required before the separate issue fixes and release sequence.
