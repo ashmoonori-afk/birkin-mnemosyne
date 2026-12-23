@@ -17,6 +17,12 @@
   idempotent trigger -> document route to the resident INDEX. The first
   registration enables the INDEX when it is off. New notes are not routed
   automatically.
+- CLI `mnemosyne search` accepts repeatable `--synonym`, `--keyword` and
+  `--related` flags plus `--note-line`.
+- CLI `mnemosyne doctor` prints a JSON health report with note counts, INDEX
+  health, capacity, stale notes and warnings, and writes nothing into the
+  vault. It exits 1 when the enabled INDEX has orphans, dangling routes or
+  integrity errors, or a capacity budget is exceeded.
 - `py.typed`, PEP 639 license metadata, a ruff CI gate and `CONTRIBUTING.md`.
 
 ### Changed

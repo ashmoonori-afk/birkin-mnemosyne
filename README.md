@@ -87,6 +87,15 @@ Repeat `--label` to require every label (AND). Filtering happens before ranking
 or pagination; `list` reports `label_counts` for all matching notes, not just
 the returned page.
 
+The current source also adds a read-only `mnemosyne doctor` health report and
+repeatable `--synonym`, `--keyword`, `--related` and `--note-line` flags on
+`mnemosyne search`; these are unreleased and not in the 0.9.0 quick start above.
+`doctor` reports note counts, INDEX routes, capacity and stale notes as JSON
+and exits 1 when an enabled INDEX has orphans, dangling routes or integrity
+errors, or a capacity budget is exceeded. The search flags use the same
+optional widening described under
+[Widen a query at search time](#widen-a-query-at-search-time-optional).
+
 User-provided Markdown extensions are case-insensitive (`.md`, `.MD`, `.Md`);
 imports also recognize `.txt` and `.json` without regard to extension case.
 Original filenames and source bytes are retained. Hidden dot files remain
@@ -187,7 +196,10 @@ mem.search(
 ```
 
 The query's own words weigh 1.0, and a note that contains all of them stays
-first. Over MCP the same four fields are parameters of `memory_search`. On
+first. Over MCP the same four fields are parameters of `memory_search`; the
+current source's `mnemosyne search` also accepts them as repeatable
+`--synonym`, `--keyword` and `--related` flags plus `--note-line`
+(unreleased). On
 the benchmark's test split at 10,000 notes, expansions written by two models
 that saw only the question moved paraphrase MRR from 0.204 to 0.981 and
 0.952. Questions and expansions are both model-written, so read that as an
