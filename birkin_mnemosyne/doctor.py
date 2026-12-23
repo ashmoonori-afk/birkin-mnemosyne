@@ -17,8 +17,15 @@ from .vault_paths import archived_zone
 STALE_LIMIT = 50
 
 
+class _ReadOnly(Mnemosyne):
+    """The engine without its index cache file: the scan stays in memory."""
+
+    def _save_index(self) -> None:
+        self._index_dirty = False
+
+
 def diagnose_vault(vault: str | Path) -> dict[str, Any]:
-    """Report vault health without writing note files or usage state.
+    """Report vault health without writing anything into the vault.
 
     ``ok`` is false when an enabled INDEX has orphans, dangling routes or
     integrity errors, or when the active vault exceeds its capacity budget.
@@ -26,7 +33,7 @@ def diagnose_vault(vault: str | Path) -> dict[str, Any]:
     lack of routes is not reported as a problem.
     """
     root = Path(vault).resolve()
-    dex = Mnemosyne(root)
+    dex = _ReadOnly(root)
     entries = dex.entries()
     active: list[dict[str, Any]] = []
     archived = 0

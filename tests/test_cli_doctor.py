@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
 from test_cli_vault_resolution import run_cli
 
 from birkin_mnemosyne import MemoryIndex
@@ -95,3 +96,23 @@ def test_doctor_invalid_budget_and_missing_vault_exit_two(tmp_path: Path):
     missing = run_cli("doctor", "--vault", str(absent), cwd=tmp_path)
     assert missing.returncode == 2
     assert not absent.exists()
+
+
+@pytest.mark.parametrize("cache", [None, ".mnemosyne-index.json"])
+def test_doctor_writes_nothing_into_a_never_indexed_vault(tmp_path: Path, cache):
+    vault = tmp_path / "vault"
+    (vault / "knowledge").mkdir(parents=True)
+    (vault / "knowledge" / "hand-made.md").write_text("Plain note.\n", encoding="utf-8")
+    if cache is not None:   # the pre-v4 cache is not doctor's to remove
+        (vault / cache).write_text("{}", encoding="utf-8")
+
+    def snapshot():
+        return {path.relative_to(vault).as_posix():
+                (path.stat().st_mtime_ns, path.read_bytes() if path.is_file() else None)
+                for path in vault.rglob("*")}
+
+    before = snapshot()
+    result = run_cli("doctor", "--vault", str(vault), cwd=tmp_path)
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout)["notes"]["active"] == 1
+    assert snapshot() == before
