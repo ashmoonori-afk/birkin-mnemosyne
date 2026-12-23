@@ -137,9 +137,10 @@ an empty prefetch never removes that map. Budget warnings do not evict entries.
 Managed startup verification reports INDEX drift when registered source bytes
 change; the warning does not remove routes or silently rewrite the INDEX.
 
-External recall is returned in full by default. On a host that supports it,
-the active profile can opt into Hermes' oversized-prefetch spill instead of
-breaking the prompt-cache prefix with a large recall payload:
+By default Hermes injects external recall in full up to a safety ceiling of ten
+times `hooks.output_spill.max_chars` (at least 100,000 characters) and spills
+anything larger. On a host that supports it, the active profile can opt into
+spilling above the threshold itself:
 
 ```yaml
 memory:
@@ -149,7 +150,8 @@ memory:
 Above the shared `hooks.output_spill.max_chars` threshold (default 10,000
 characters), Hermes writes the complete result to a private spill file and
 injects a head/tail preview and its path; the model must read that file to
-recover the middle. The setting is captured when the provider is registered,
+recover the middle. `hooks.output_spill.enabled: false` turns both off. The
+setting is captured when the provider is registered,
 so restart Hermes after changing it. The provider's output itself stays
 complete and unchanged; see [Hermes memory providers](https://hermesagent.com/docs/user-guide/features/memory).
 

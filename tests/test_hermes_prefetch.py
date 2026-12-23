@@ -50,3 +50,8 @@ def test_prefetch_reuses_the_reader_and_refreshes_changed_bytes(provider, tmp_pa
     assert "pause and verify" in second
     assert "pause before deploy" not in second
     assert second != first
+
+
+def test_readme_states_the_host_ceiling_on_unspilled_recall():
+    readme = SOURCE.with_name("README.md").read_text(encoding="utf-8")
+    assert "at least 100,000 characters" in readme
