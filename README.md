@@ -87,6 +87,15 @@ Repeat `--label` to require every label (AND). Filtering happens before ranking
 or pagination; `list` reports `label_counts` for all matching notes, not just
 the returned page.
 
+The current source also adds a read-only `mnemosyne doctor` health report and
+repeatable `--synonym`, `--keyword`, `--related` and `--note-line` flags on
+`mnemosyne search`; these are unreleased and not in the 0.9.0 quick start above.
+`doctor` reports note counts, INDEX routes, capacity and stale notes as JSON
+and exits 1 when an enabled INDEX has orphans, dangling routes or integrity
+errors, or a capacity budget is exceeded. The search flags use the same
+optional widening described under
+[Widen a query at search time](#widen-a-query-at-search-time-optional).
+
 User-provided Markdown extensions are case-insensitive (`.md`, `.MD`, `.Md`);
 imports also recognize `.txt` and `.json` without regard to extension case.
 Original filenames and source bytes are retained. Hidden dot files remain
@@ -187,7 +196,10 @@ mem.search(
 ```
 
 The query's own words weigh 1.0, and a note that contains all of them stays
-first. Over MCP the same four fields are parameters of `memory_search`. On
+first. Over MCP the same four fields are parameters of `memory_search`; the
+current source's `mnemosyne search` also accepts them as repeatable
+`--synonym`, `--keyword` and `--related` flags plus `--note-line`
+(unreleased). On
 the benchmark's test split at 10,000 notes, expansions written by two models
 that saw only the question moved paraphrase MRR from 0.204 to 0.981 and
 0.952. Questions and expansions are both model-written, so read that as an
@@ -688,6 +700,29 @@ Install, selection and lifecycle follow the existing 0.7.0 guidance in the
 }
 ```
 
+The current source extends the Hermes provider. These additions are unreleased
+and are not in the pinned v0.9.0 provider or core:
+
+- `birkin_memory_search` accepts the optional MCP query details `synonyms`,
+  `keywords`, `related` and `note_line`, and each hit includes `slug`, `path`,
+  `type`, `polarity`, `created` and `updated`.
+- `birkin_memory_get_note` also returns the current `version`, zone, type,
+  polarity, labels, dates, tags, links, sources and expiry.
+- `birkin_memory_remember` updates an existing note with `mode="append"` or
+  `mode="replace"`. `replace` requires the `expected_version` returned by
+  `birkin_memory_get_note`, and stale versions are refused. An update keeps the
+  note's title, type, confidence, tags and expiry. Optional `labels` and `zone`
+  are accepted. Create never overwrites an existing title, including a file
+  without a stored version.
+- `birkin_memory_index_register` adds one trigger -> document route to the
+  resident INDEX, additively and idempotently. New notes are not routed
+  automatically. The first registration enables the INDEX when it is off;
+  prefetch then returns only documents whose trigger matches the task.
+- One `StartupReader` is kept per initialized provider: a repeated prefetch
+  with unchanged sources reuses the composed context, while source bytes are
+  still reread and verified. The Hermes README also documents when the host
+  spills oversized recall.
+
 ### Context cost (measured fixture)
 
 On a representative synthetic fixture — a full startup JSON with one
@@ -1064,9 +1099,12 @@ machine load; platform and methodology differ from the historical macOS run.
   operations; model choice still affects placement and linking quality.
   Python's explicit `purge_expired()` maintenance call can delete expired
   notes and is not exposed over MCP.
-- The earlier LongMemEval retrieval and end-to-end QA harnesses are **not yet
-  public** in this repository. Their numbers are omitted here. The companion
-  paper is not a substitute for a committed reproduction harness.
+- The earlier LongMemEval retrieval and end-to-end QA harnesses are **not
+  public** in this repository. The separate, reproducible session-retrieval
+  leaderboard under `benchmarks/leaderboard` now publishes measured
+  LongMemEval_S rows; the earlier end-to-end QA numbers remain omitted. See the
+  [leaderboard](https://github.com/ashmoonori-afk/birkin-mnemosyne/blob/main/benchmarks/leaderboard/LEADERBOARD.md).
+  The companion paper is not a substitute for a committed reproduction harness.
 
 ## Reproduce the benchmark
 
@@ -1428,13 +1466,14 @@ src = Source(run="run-42", person="person:ana", scope="org")
 with SqliteStore("org/memory.db") as store:
     saved = store.remember("Ingress DNS", "external-dns writes the records.",
                            source=src)
+    old = store.remember("Old ingress", "Replaced in May.", source=src)
     store.correct(saved.key, "external-dns with Cloudflare.", source=src)
     hits = store.recall("ingress dns")          # same hits as Mnemosyne.search
-    store.forget(saved.key, source=src)         # archive via the gate; False if refused
+    store.forget(old.key, source=src)           # archive via the gate; False if refused
     store.stats()
     store.outbox(after=0)                       # staged facts, in commit order
 
-report = migrate("my_vault", "org/memory.db")   # counts; the vault is unchanged
+report = migrate("my_vault", "org/vault.db")    # a new file; the vault is unchanged
 ```
 
 Both stores write the same note bytes and rank with the same engine, so the
@@ -1445,7 +1484,8 @@ returns the vault's notes in the vault's order with the vault's scores.
 - **Sources.** Every memory row has `source_run`, `source_person`, `scope`
   and `created_ms`. `remember`, `correct` and `forget` without a complete
   `Source` raise `SourceMissing` (`E_SOURCE_MISSING`) and store nothing. In
-  a vault the source is an entry of the note's `sources` list.
+  a vault the source is an entry of the note's `sources` list; a removal
+  adds none.
 - **Tables.** `memories` (the note bytes and their index entry), `terms`,
   `uses` and `zone_uses` (the dynamics), `sources`, and `outbox`.
 - **Outbox.** Every save, correction and removal stages one fact (keys,
@@ -1459,7 +1499,8 @@ returns the vault's notes in the vault's order with the vault's scores.
   terms, use counts and sources, and the zone use counts, in one transaction
   and in the vault's index order. Notes without a source are listed in
   `report.refused` unless you pass `default_source=`. Each moved memory
-  stages one fact marked `"via": "migrate"`.
+  stages one fact marked `"via": "migrate"`. A note that cannot be read
+  stops the migration. INDEX routes and handoffs stay in the vault.
 
 The optional semantic leg is not part of this interface; both stores rank
 with the stdlib core.

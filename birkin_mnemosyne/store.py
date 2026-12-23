@@ -54,6 +54,7 @@ from .mnemosyne import (
     MAX_ZONES,
     TYPE_ZONE,
     Mnemosyne,
+    ReadOnlyMnemosyne,
     _entry_from_bytes,
     decayed_ema,
     default_dynamics,
@@ -589,10 +590,11 @@ class SqliteStore:
         self._db.execute("BEGIN IMMEDIATE")
         try:
             yield self._db
+            self._db.execute("COMMIT")
         except BaseException:
-            self._db.execute("ROLLBACK")
+            if self._db.in_transaction:   # SQLite may have rolled back itself
+                self._db.execute("ROLLBACK")
             raise
-        self._db.execute("COMMIT")
 
     # -- reads for the engine --------------------------------------------------
 
@@ -850,12 +852,16 @@ class SqliteStore:
             if any(other["rel"] == new_rel for other in eng._notes.values()):
                 return False   # a vault never overwrites the destination
             with self._txn() as db:
+                doc = bytes(db.execute("SELECT doc FROM memories WHERE key = ?",
+                                       (key,)).fetchone()[0])
                 db.execute("UPDATE memories SET rel = ?, zone = ?, "
                            "changed_ms = ? WHERE key = ?",
                            (new_rel, new_zone, at, key))
                 self._stage(db, "forget", key, at, {
-                    "zone": new_zone, "source_run": src.run,
-                    "source_person": src.person, "scope": src.scope})
+                    "version": _doc_version(doc), "zone": new_zone,
+                    "source_run": src.run, "source_person": src.person,
+                    "scope": src.scope,
+                    "sha256": hashlib.sha256(doc).hexdigest()})
             eng.apply(key, {**e, "rel": new_rel, "zone": new_zone,
                             "mtime": at / 1000.0}, None, None)
             return True
@@ -878,7 +884,7 @@ class SqliteStore:
 
     def _import(self, vault: Path, default_source: Source | None,
                 now: datetime) -> MigrationReport:
-        dex = Mnemosyne(vault, semantic=False)
+        dex = ReadOnlyMnemosyne(vault, semantic=False)
         entries = dex.entries()   # the order the vault's index keeps
         assert dex._dyn is not None
         dyn = dex._dyn
@@ -924,6 +930,12 @@ class SqliteStore:
                 if isinstance(use, dict):
                     self._put_zone_use(db, zone, use)
                     counts["zones"] += 1
+            read = {e["rel"] for e in entries.values()}
+            unread = sorted(rel for rel, _, _ in dex._scan().values()
+                            if rel not in read)
+            if unread:
+                raise StoreError("nothing was migrated; these notes could not "
+                                 f"be read or are new: {', '.join(unread)}")
         self._engine._notes = None   # load the rows on next use
         return MigrationReport(refused=tuple(refused), **counts)
 
@@ -938,7 +950,8 @@ def migrate(files_dir: Path | str, sqlite_path: Path | str, *,
     written by :meth:`Source.entry`; a note without one takes
     ``default_source``, or is left behind and listed in ``refused``. Each
     moved memory stages one ``remember`` fact marked ``"via": "migrate"``.
-    The vault is not changed."""
+    The vault is not changed. A note that cannot be read, or that appears
+    meanwhile, stops the migration with :class:`StoreError`."""
     vault = Path(files_dir)
     if not vault.is_dir():
         raise FileNotFoundError(f"no vault at {vault}")

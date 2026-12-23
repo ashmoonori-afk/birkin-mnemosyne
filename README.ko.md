@@ -85,6 +85,14 @@ mnemosyne --vault ~/mnemosyne show release-checklist
 페이지 나누기 전에 필터링하며, `list`의 `label_counts`는 현재 페이지가 아닌
 조건에 맞는 전체 메모의 라벨 수를 반환합니다.
 
+현재 소스는 읽기 전용 `mnemosyne doctor` 상태 보고서와 `mnemosyne search`의
+반복 가능한 `--synonym`, `--keyword`, `--related`, `--note-line` 플래그도
+추가합니다. 이 기능들은 아직 릴리스되지 않았고 위 0.9.0 빠른 시작에는 없습니다.
+`doctor`는 노트 수, INDEX 라우트, 용량, 오래된 노트를 JSON으로 보고하며, 켜진
+INDEX에 고아 문서·대상 없는 라우트·무결성 오류가 있거나 용량 예산을 넘으면
+종료 코드 1을 반환합니다. 검색 플래그는 검색 시점에 쿼리 확장에서 설명하는
+선택적 확장과 같습니다.
+
 외부 Markdown 파일의 확장자는 대소문자를 구분하지 않습니다(`.md`, `.MD`, `.Md`).
 가져오기의 `.txt`, `.json`도 동일하며 원래 파일명과 원문 바이트를 보존합니다.
 점으로 시작하는 숨김 파일은 일반 메모 검색에서 제외하며, 공개된 zone 폴더
@@ -182,7 +190,9 @@ mem.search(
 ```
 
 쿼리 자체 단어의 가중치는 1.0이며, 그 단어를 모두 포함한 노트가 1위를
-유지합니다. MCP에서는 같은 네 필드가 `memory_search`의 파라미터입니다.
+유지합니다. MCP에서는 같은 네 필드가 `memory_search`의 파라미터입니다. 현재
+소스의 `mnemosyne search`도 같은 네 필드를 반복 가능한 `--synonym`,
+`--keyword`, `--related` 플래그와 `--note-line`으로 받습니다(미릴리스).
 벤치마크 테스트 분할(10,000개 노트)에서 질문만 본 두 모델이 쓴 확장이
 패러프레이즈 MRR을 0.204에서 0.981과 0.952로 올렸습니다. 질문과 확장 모두
 모델이 작성했으므로 상한선으로 읽어 주세요:
@@ -648,6 +658,29 @@ AND 필터이며 `null`이나 `[]`는 필터를 켜지 않습니다. 설치·활
 }
 ```
 
+현재 소스는 Hermes 제공자를 확장합니다. 아래 추가 기능은 아직 릴리스되지 않았고
+고정된 v0.9.0 제공자나 코어에는 없습니다.
+
+- `birkin_memory_search`는 MCP와 같은 선택적 쿼리 확장 필드 `synonyms`,
+  `keywords`, `related`, `note_line`을 받고, 각 결과에 `slug`, `path`, `type`,
+  `polarity`, `created`, `updated`를 포함합니다.
+- `birkin_memory_get_note`는 현재 `version`, zone, type, polarity, labels, 날짜,
+  tags, links, sources, 만료일도 반환합니다.
+- `birkin_memory_remember`는 `mode="append"` 또는 `mode="replace"`로 기존 노트를
+  업데이트합니다. `replace`에는 `birkin_memory_get_note`가 반환하는
+  `expected_version`이 필요하며 오래된 버전은 거부됩니다. 업데이트는 노트의
+  title, type, confidence, tags, 만료일을 유지합니다. 선택적 `labels`와 `zone`도
+  받습니다. create는 저장된 버전이 없는 파일을 포함해 기존 제목을 절대 덮어쓰지
+  않습니다.
+- `birkin_memory_index_register`는 상주 INDEX에 트리거 -> 문서 라우트 하나를
+  추가하며, 기존 라우트를 바꾸지 않고 반복 호출해도 결과가 같습니다. 새 노트는
+  자동으로 라우팅되지 않습니다. INDEX가 꺼져 있으면 첫 등록이 INDEX를 켜며, 그
+  뒤 프리페치는 트리거가 작업과 일치하는 문서만 반환합니다.
+- 초기화된 제공자마다 `StartupReader` 하나를 유지합니다. 소스가 바뀌지 않은 반복
+  프리페치는 구성된 컨텍스트를 재사용하지만, 소스 바이트는 매번 다시 읽고
+  검증합니다. Hermes README는 호스트가 초과 크기 회상을 언제 스필하는지도
+  설명합니다.
+
 ### 컨텍스트 비용(측정된 fixture)
 
 등록된 프로젝트 노트 하나와 기존 범위 handoff가 있는 전체 시작 JSON fixture에서
@@ -1010,9 +1043,11 @@ RSS는 작은 표준 라이브러리 전용 부모가 띄운 별도의 새 검�
   제한합니다. 모델 선택은 여전히 배치와 연결 품질에 영향을 줍니다. Python의
   명시적 `purge_expired()` 유지보수 호출은 만료된 노트를 삭제할 수 있으며 MCP로
   노출되지 않습니다.
-- 이전 LongMemEval 검색과 엔드투엔드 QA 하네스는 이 저장소에서 **아직 공개되지
-  않았습니다**. 그 수치는 여기서 생략합니다. 동반 논문은 커밋된 재현 하네스를
-  대신하지 않습니다.
+- 이전 LongMemEval 검색과 엔드투엔드 QA 하네스는 이 저장소에 **공개되지
+  않았습니다**. 별도의 재현 가능한 세션 검색 리더보드(`benchmarks/leaderboard`)가
+  이제 측정된 LongMemEval_S 행을 게시하지만, 이전 엔드투엔드 QA 수치는 여전히
+  생략합니다. [리더보드](https://github.com/ashmoonori-afk/birkin-mnemosyne/blob/main/benchmarks/leaderboard/LEADERBOARD.md)를
+  보세요. 동반 논문은 커밋된 재현 하네스를 대신하지 않습니다.
 
 ## 벤치마크 재현
 
@@ -1367,13 +1402,14 @@ src = Source(run="run-42", person="person:ana", scope="org")
 with SqliteStore("org/memory.db") as store:
     saved = store.remember("Ingress DNS", "external-dns writes the records.",
                            source=src)
+    old = store.remember("Old ingress", "Replaced in May.", source=src)
     store.correct(saved.key, "external-dns with Cloudflare.", source=src)
     hits = store.recall("ingress dns")          # Mnemosyne.search와 같은 결과
-    store.forget(saved.key, source=src)         # 게이트를 거쳐 보관, 거절되면 False
+    store.forget(old.key, source=src)           # 게이트를 거쳐 보관, 거절되면 False
     store.stats()
     store.outbox(after=0)                       # 커밋 순서대로 쌓인 사실
 
-report = migrate("my_vault", "org/memory.db")   # 개수 보고, 볼트는 그대로
+report = migrate("my_vault", "org/vault.db")    # 새 파일에 저장, 볼트는 그대로
 ```
 
 두 저장소는 같은 노트 바이트를 쓰고 같은 엔진으로 순위를 매겨서, 같은 기억이면
@@ -1385,6 +1421,7 @@ SQLite 저장소와 볼트에서 옮긴 SQLite 저장소 모두 볼트와 같은
   `created_ms`가 있어요. 완전한 `Source` 없이 `remember`, `correct`,
   `forget`을 부르면 `SourceMissing`(`E_SOURCE_MISSING`)이 나고 아무것도
   저장되지 않아요. 볼트에서는 출처가 노트의 `sources` 목록 항목으로 남아요.
+  삭제할 때는 항목이 추가되지 않아요.
 - **테이블.** `memories`(노트 바이트와 인덱스 항목), `terms`, `uses`와
   `zone_uses`(사용 기록), `sources`, `outbox`.
 - **아웃박스.** 저장, 수정, 삭제마다 사실 하나(키, 버전, 존, 출처, 노트의
@@ -1397,7 +1434,8 @@ SQLite 저장소와 볼트에서 옮긴 SQLite 저장소 모두 볼트와 같은
 - **이전.** `migrate(files_dir, sqlite_path)`는 모든 노트와 그 용어, 사용
   기록, 출처, 존 사용 기록을 볼트 인덱스 순서대로 한 트랜잭션에 옮겨요.
   출처가 없는 노트는 `default_source=`를 주지 않으면 `report.refused`에
-  남아요. 옮긴 기억마다 `"via": "migrate"`가 붙은 사실 하나를 쌓아요.
+  남아요. 옮긴 기억마다 `"via": "migrate"`가 붙은 사실 하나를 쌓아요. 읽을 수
+  없는 노트가 있으면 이전을 멈춰요. INDEX 라우트와 handoff는 볼트에 남아요.
 
 선택 사항인 의미 검색은 이 인터페이스에 들어 있지 않아요. 두 저장소 모두
 표준 라이브러리 코어로 순위를 매겨요.

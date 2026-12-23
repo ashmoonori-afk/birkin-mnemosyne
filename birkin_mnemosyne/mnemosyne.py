@@ -1403,3 +1403,10 @@ class Mnemosyne:
             zones = {e["zone"] or "inbox" for e in notes.values()}
             return {"notes": len(notes), "zones": len(zones),
                     "terms": len(self._postings), "stale": len(self.stale())}
+
+
+class ReadOnlyMnemosyne(Mnemosyne):
+    """The engine without its index cache file: the scan stays in memory."""
+
+    def _save_index(self) -> None:
+        self._index_dirty = False

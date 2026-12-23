@@ -24,7 +24,7 @@ from typing import Any
 import pytest
 
 import birkin_mnemosyne
-from birkin_mnemosyne import frontmatter
+from birkin_mnemosyne import frontmatter, mnemosyne
 from birkin_mnemosyne.label_frontmatter import scoring_text
 from birkin_mnemosyne.memory import VaultMemory
 from birkin_mnemosyne.mnemosyne import Mnemosyne, _entry_from_bytes
@@ -37,6 +37,7 @@ from birkin_mnemosyne.store import (
     Source,
     SourceMissing,
     SqliteStore,
+    StoreError,
     StoreLocked,
     StoreNotEmpty,
     migrate,
@@ -189,6 +190,8 @@ def test_outbox_stages_every_change(stores: dict[str, Path]) -> None:
     assert [f.seq for f in facts] == sorted(f.seq for f in facts)
     assert all(f.fact["source_run"] and f.fact["source_person"]
                and f.fact["scope"] for f in facts)
+    assert all(f.fact["version"] >= 1 and len(f.fact["sha256"]) == 64
+               for f in facts)
 
 
 # -- sources --------------------------------------------------------------------
@@ -284,7 +287,65 @@ def test_migrate_leaves_unsourced_notes_unless_given_a_default(
         migrate(vault, tmp_path / "b.db", default_source=FIX)
 
 
+def test_migrate_writes_nothing_into_the_vault(tmp_path: Path) -> None:
+    vault = tmp_path / "vault"
+    (vault / "knowledge").mkdir(parents=True)
+    (vault / "knowledge" / "hand-made.md").write_text("Plain.\n", encoding="utf-8")
+    (vault / ".mnemosyne-index.json").write_text("{}", encoding="utf-8")   # old cache
+
+    def snapshot() -> dict[str, Any]:
+        return {p.relative_to(vault).as_posix():
+                (p.stat().st_mtime_ns, p.read_bytes() if p.is_file() else None)
+                for p in vault.rglob("*")}
+
+    before = snapshot()
+    assert migrate(vault, tmp_path / "memory.db", default_source=FIX).memories == 1
+    assert snapshot() == before
+
+
+def test_migrate_stops_at_a_note_it_cannot_read(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    for name in ("open", "held"):
+        (vault / f"{name}.md").write_text(f"{name}\n", encoding="utf-8")
+    parse = mnemosyne._note_entry
+    monkeypatch.setattr(mnemosyne, "_note_entry", lambda path, rel: (
+        None if rel == "held.md" else parse(path, rel)))
+    with pytest.raises(StoreError, match=r"held\.md"):
+        migrate(vault, tmp_path / "memory.db", default_source=FIX)
+    with SqliteStore(tmp_path / "memory.db") as store:
+        assert store.stats()["notes"] == 0
+
+
 # -- one transaction per change -------------------------------------------------
+
+class _CommitFailsOnce:
+    def __init__(self, db: sqlite3.Connection) -> None:
+        self._db = db
+        self._failed = False
+
+    def execute(self, sql: str, *args: Any) -> sqlite3.Cursor:
+        if sql == "COMMIT" and not self._failed:
+            self._failed = True
+            raise sqlite3.OperationalError("disk I/O error")
+        return self._db.execute(sql, *args)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._db, name)
+
+
+def test_a_failed_commit_leaves_the_store_usable(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    with SqliteStore(tmp_path / "memory.db") as store:
+        assert store.stats()["notes"] == 0   # load first: the write is the next commit
+        monkeypatch.setattr(store, "_db", _CommitFailsOnce(store._db))
+        with pytest.raises(sqlite3.OperationalError, match="disk I/O error"):
+            store.remember("Lost", "never stored", source=SRC, now=T0)
+        key = store.remember("Kept", "stored", source=SRC, now=T0).key
+        assert [f.key for f in store.outbox()] == [key]
+        assert store.stats()["notes"] == 1
+
 
 def test_a_change_and_its_fact_commit_together(tmp_path: Path,
                                                monkeypatch: pytest.MonkeyPatch

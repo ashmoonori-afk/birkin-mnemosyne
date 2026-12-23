@@ -10,12 +10,38 @@ def tool_schemas() -> list[dict[str, Json]]:
     return [
         {
             "name": "birkin_memory_remember",
-            "description": "Create a durable local note without overwriting an existing title.",
+            "description": (
+                "Create a durable local note without overwriting an existing title, or "
+                "update one with mode='append' / mode='replace'. Replace requires the "
+                "version from birkin_memory_get_note."
+            ),
             "parameters": {
                 "type": "object",
                 "properties": {
                     "title": title,
                     "body": {"type": "string", "minLength": 1, "maxLength": 50000},
+                    "mode": {
+                        "type": "string",
+                        "enum": ["create", "append", "replace"],
+                        "default": "create",
+                        "description": "create: new note only (never overwrite); append: add to an existing note; replace: overwrite the body, requiring expected_version.",
+                    },
+                    "expected_version": {
+                        "type": ["integer", "null"],
+                        "minimum": 0,
+                        "description": "The version from birkin_memory_get_note; required for replace and checked for stale writes.",
+                    },
+                    "labels": {
+                        "type": ["array", "null"],
+                        "items": {"type": "string", "minLength": 1},
+                        "description": "Optional namespace:value labels: null keeps or infers, [] clears.",
+                    },
+                    "zone": {
+                        "type": ["string", "null"],
+                        "minLength": 1,
+                        "maxLength": 200,
+                        "description": "Zone for a new note only; existing notes never move.",
+                    },
                 },
                 "required": ["title", "body"],
                 "additionalProperties": False,
@@ -54,7 +80,11 @@ def tool_schemas() -> list[dict[str, Json]]:
         },
         {
             "name": "birkin_memory_search",
-            "description": "Recall local notes by multilingual lexical keywords.",
+            "description": (
+                "Recall local notes by multilingual lexical keywords. Matching is lexical; "
+                "optional synonyms, keywords, related and note_line widen the query at "
+                "search time and never change stored notes."
+            ),
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -64,6 +94,29 @@ def tool_schemas() -> list[dict[str, Json]]:
                         "type": ["array", "null"],
                         "items": {"type": "string", "minLength": 1},
                         "description": "Require every namespace:value label (AND); null or [] leaves recall unfiltered.",
+                    },
+                    "synonyms": {
+                        "type": ["array", "null"],
+                        "items": {"type": "string", "minLength": 1, "maxLength": 80},
+                        "maxItems": 16,
+                        "description": "Optional 4-8 close synonyms or other wordings of the query's key words.",
+                    },
+                    "keywords": {
+                        "type": ["array", "null"],
+                        "items": {"type": "string", "minLength": 1, "maxLength": 80},
+                        "maxItems": 16,
+                        "description": "Optional 4-8 keywords for the topic in the user's other working language(s).",
+                    },
+                    "related": {
+                        "type": ["array", "null"],
+                        "items": {"type": "string", "minLength": 1, "maxLength": 80},
+                        "maxItems": 16,
+                        "description": "Optional 4-8 looser related terms a note answering the question might contain.",
+                    },
+                    "note_line": {
+                        "type": ["string", "null"],
+                        "maxLength": 300,
+                        "description": "Optional one-sentence line written like a note that would answer the question.",
                     },
                 },
                 "required": ["query"],
@@ -76,6 +129,30 @@ def tool_schemas() -> list[dict[str, Json]]:
             "parameters": {
                 "type": "object",
                 "properties": {"topic": {"type": ["string", "null"]}},
+                "additionalProperties": False,
+            },
+        },
+        {
+            "name": "birkin_memory_index_register",
+            "description": (
+                "Add one trigger -> document route to the always-loaded INDEX. "
+                "Registration is additive and idempotent; a new note is not routed "
+                "automatically. The first registration enables the INDEX when it is "
+                "off, and there is no tool to turn it off: from then on automatic "
+                "recall returns only documents whose trigger matches the task, and "
+                "unrouted notes are found with birkin_memory_search."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "trigger": {"type": "string", "minLength": 1, "maxLength": 200},
+                    "document": {
+                        "type": "string", "minLength": 1, "maxLength": 500,
+                        "description": "Vault-relative path or note slug.",
+                    },
+                    "max_tokens": {"type": ["integer", "null"], "minimum": 1},
+                },
+                "required": ["trigger", "document"],
                 "additionalProperties": False,
             },
         },
