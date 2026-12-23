@@ -40,6 +40,9 @@ class ToolResponse(MutationResult, total=False):
     body: str
     path: str
     results: list[dict[str, Json]]
+    trigger: str
+    document: str
+    entries: int
 
 
 class InvalidArgument(ValueError):

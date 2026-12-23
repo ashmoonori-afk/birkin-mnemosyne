@@ -84,7 +84,10 @@ def tool_schemas() -> list[dict[str, Json]]:
             "description": (
                 "Add one trigger -> document route to the always-loaded INDEX. "
                 "Registration is additive and idempotent; a new note is not routed "
-                "automatically."
+                "automatically. The first registration enables the INDEX when it is "
+                "off, and there is no tool to turn it off: from then on automatic "
+                "recall returns only documents whose trigger matches the task, and "
+                "unrouted notes are found with birkin_memory_search."
             ),
             "parameters": {
                 "type": "object",

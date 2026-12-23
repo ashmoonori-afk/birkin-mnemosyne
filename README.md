@@ -691,7 +691,9 @@ Install, selection and lifecycle follow the existing 0.7.0 guidance in the
 The current source adds `birkin_memory_index_register`, an additive and
 idempotent way to add one trigger -> document route to the resident INDEX.
 New notes are not routed automatically; use it (or the existing library/MCP
-registration surface) when a note should join the INDEX. This tool is
+registration surface) when a note should join the INDEX. The first
+registration enables the INDEX when it is off; prefetch then returns only
+documents whose trigger matches the task. This tool is
 unreleased and is not in the pinned v0.9.0 provider or core.
 
 ### Context cost (measured fixture)

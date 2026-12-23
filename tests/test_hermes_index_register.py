@@ -100,3 +100,19 @@ def test_max_tokens_must_be_positive(provider, tmp_path):
 
 def index_entries(vault: Path) -> int:
     return len(MemoryIndex(vault).read().entries)
+
+
+def test_first_registration_enables_the_index_and_says_so(provider, tmp_path):
+    created = call(provider, "birkin_memory_remember", title="Deploy", body="Pause.")
+    call(provider, "birkin_memory_remember", title="Coffee", body="Zirconium espresso.")
+    assert "coffee" in provider.prefetch("zirconium")
+    assert not MemoryIndex(vault_home(tmp_path)).read().enabled
+    result = call(provider, "birkin_memory_index_register",
+                  trigger="deploy", document=created["path"])
+    assert result["success"]
+    assert MemoryIndex(vault_home(tmp_path)).read().enabled
+    assert provider.prefetch("zirconium") == ""   # unrouted: search only from now on
+    tool = next(schema for schema in provider.get_tool_schemas()
+                if schema["name"] == "birkin_memory_index_register")
+    assert "enables the INDEX" in tool["description"]
+    assert set(result) <= set(module.ToolResponse.__annotations__)

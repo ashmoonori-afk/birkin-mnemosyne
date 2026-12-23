@@ -58,7 +58,11 @@ six tools. The two cleanup tools, `birkin_memory_forget` and
   to the resident INDEX. Registration is additive and idempotent, accepts a
   vault-relative path or note slug, and never removes a route. New notes are
   not routed automatically: register one when it should appear in the
-  always-loaded map and task prefetch.
+  always-loaded map and task prefetch. The first registration **enables the
+  INDEX** in a vault where it is off, like the MCP `memory_index_register`, and
+  no tool turns it off. From then on prefetch returns only documents whose
+  trigger matches the task; unrouted notes stay reachable with
+  `birkin_memory_search`.
 - `birkin_memory_forget`: archive one exact `note`, with an optional `reason`.
   Preview by default; only `confirm=true` moves the file.
 - `birkin_memory_restore`: restore an archived `note` to `zone` (default `inbox`).
