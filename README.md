@@ -1064,9 +1064,12 @@ machine load; platform and methodology differ from the historical macOS run.
   operations; model choice still affects placement and linking quality.
   Python's explicit `purge_expired()` maintenance call can delete expired
   notes and is not exposed over MCP.
-- The earlier LongMemEval retrieval and end-to-end QA harnesses are **not yet
-  public** in this repository. Their numbers are omitted here. The companion
-  paper is not a substitute for a committed reproduction harness.
+- The earlier LongMemEval retrieval and end-to-end QA harnesses are **not
+  public** in this repository. The separate, reproducible session-retrieval
+  leaderboard under `benchmarks/leaderboard` now publishes measured
+  LongMemEval_S rows; the earlier end-to-end QA numbers remain omitted. See the
+  [leaderboard](https://github.com/ashmoonori-afk/birkin-mnemosyne/blob/main/benchmarks/leaderboard/LEADERBOARD.md).
+  The companion paper is not a substitute for a committed reproduction harness.
 
 ## Reproduce the benchmark
 

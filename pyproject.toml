@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=61"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -8,12 +8,12 @@ version = "0.9.0"
 description = "Zero-dependency memory palace + safe model-agnostic curation for LLM agents"
 readme = "README.md"
 requires-python = ">=3.10"
-license = { text = "MIT" }
+license = "MIT"
+license-files = ["LICENSE", "NOTICE"]
 authors = [{ name = "Birkin project" }]
 keywords = ["llm", "agent", "memory", "rag", "bm25", "curation", "retrieval"]
 classifiers = [
     "Programming Language :: Python :: 3",
-    "License :: OSI Approved :: MIT License",
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
     "Intended Audience :: Developers",
 ]
@@ -36,6 +36,16 @@ Source = "https://github.com/ashmoonori-afk/birkin-mnemosyne"
 
 [tool.setuptools]
 packages = ["birkin_mnemosyne"]
+
+[tool.setuptools.package-data]
+birkin_mnemosyne = ["py.typed"]
+
+[tool.ruff]
+target-version = "py310"
+
+[tool.ruff.lint]
+# Keep the CI gate to correctness rules; the broader style cleanup is separate.
+select = ["E9", "F"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
