@@ -302,7 +302,7 @@ def test_stale_skips_nested_archive_descendants(tmp_path):
         ("Projects/Active", "Projects/Active"),
         ("My Projects/Deep Work", "My Projects/Deep Work"),
         ("knowledge/2024/reviews", "knowledge/2024/reviews"),
-        ("People/김광훈", "People/김광훈"),
+        ("People/김하늘", "People/김하늘"),
     ],
 )
 def test_normalize_zone_expands_canonical_forms(raw, want):

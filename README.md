@@ -1591,7 +1591,7 @@ repeated cache rebuilding. MCP path and evidence settings are listed in the
 
 ## Upstream contributions
 
-Gwanghoon started this work because he was unhappy with how agent harnesses
+@ashmoonori-afk started this work because he was unhappy with how agent harnesses
 and agent memory handled Korean. He ran an agent team to investigate the
 gaps, test changes and contribute fixes upstream rather than keep them only
 in his own setup. Findings from birkin-mnemosyne's retrieval work and its
