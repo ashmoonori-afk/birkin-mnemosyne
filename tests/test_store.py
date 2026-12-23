@@ -411,12 +411,14 @@ _WRITER = textwrap.dedent("""
             "SELECT key FROM memories WHERE zone NOT LIKE '\\\\_archive%' "
             "ESCAPE '\\\\'")]
         op = rng.random()
-        if op < 0.6 or len(live) < 3:
+        if i == 1 or op < 0.6 or len(live) < 3:
             store.remember(f"kill {seed} {i}", body, source=src)
         elif op < 0.9:
             store.correct(rng.choice(live), body, source=src)
         else:
             store.forget(rng.choice(live), source=src)
+        if i == 1:
+            print("wrote", flush=True)
 """)
 
 
@@ -499,6 +501,8 @@ def test_store_survives_kills_during_writes(tmp_path: Path) -> None:
             assert proc.stdout is not None
             line = proc.stdout.readline()
             assert line.strip() == b"ready", proc.stderr.read() if proc.stderr else b""
+            if n % 2:   # every other kill falls after a commit, however slow the machine
+                assert proc.stdout.readline().strip() == b"wrote"
             time.sleep(rng.uniform(0.0, 0.03))
         finally:
             proc.kill()
@@ -509,7 +513,7 @@ def test_store_survives_kills_during_writes(tmp_path: Path) -> None:
             last = _check(store, seq)
         wrote += last > seq
         seq = last
-    assert wrote > KILLS // 2   # most kills fell while the writer was writing
+    assert wrote >= KILLS // 2
 
 
 _HOLDER = textwrap.dedent("""
