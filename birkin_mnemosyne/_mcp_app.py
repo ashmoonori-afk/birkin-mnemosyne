@@ -492,7 +492,7 @@ def create_server(vault: Path, *, evidence_required: bool = False,
                                 "(the version from memory_get_note)")
             if existing is not None:
                 note_type = note_type or existing["type"]
-                clean_tags = clean_tags or existing["tags"]
+                clean_tags = clean_tags or None   # None keeps the stored tags
                 if confidence is None:
                     confidence = existing["confidence"]
             duplicate_paths: list[tuple[Path, float]] = []

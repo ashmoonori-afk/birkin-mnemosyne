@@ -58,6 +58,21 @@
   when its version was non-zero. An existing versionless note could be
   overwritten. Create now checks the index and the resolved on-disk path before
   writing, under the vault lock, and preserves the original bytes.
+- An update of a note without frontmatter whose first line only starts with
+  `---`, such as `-----`, removed the text down to the next `---`. Only a first
+  line of exactly `---` opens a header now.
+- An update keeps the header fields it does not write itself, a type of your own
+  and a single `tags: work` or `sources: <url>`. They were dropped or reset before.
+- One note with a YAML list at the indentation of its key, or with a header that
+  mixes a list and keys, stopped every operation on the vault. The first is read
+  now, but an update of it is refused until you indent the list; the second is
+  indexed by its text, an update of it is refused, and the review questions skip
+  it.
+- An update keeps tags in a list that goes on over indented lines or ends with a
+  comment, and every comment line of the header. A review merge keeps a single
+  `sources: <url>`.
+- `VaultMemory.add_link` and MCP `memory_get_note` read the header of a file
+  that starts with a byte order mark.
 
 ### Measurement
 

@@ -39,10 +39,10 @@ def inspect(raw: bytes) -> HeaderScan:
     lines = raw.splitlines(keepends=True)
     if not lines:
         return HeaderScan(False, False, (), -1, None, False, False, False, False, ())
-    first = lines[0].removeprefix(BOM).rstrip(b"\r\n")
+    first = lines[0].removeprefix(BOM).rstrip()
     if first != b"---":
         return HeaderScan(False, False, tuple(lines), -1, None, False, False, False, False, ())
-    close = next((i for i in range(1, len(lines)) if lines[i].rstrip(b"\r\n") == b"---"), -1)
+    close = next((i for i in range(1, len(lines)) if lines[i].strip() == b"---"), -1)
     if close < 0:
         return HeaderScan(True, False, tuple(lines), -1, None, False, False, False, False, ())
     header = lines[1:close]
@@ -68,12 +68,16 @@ def inspect(raw: bytes) -> HeaderScan:
         if key != LABELS_KEY.decode("ascii"):
             continue
         labels_index = offset + 1
-        if rest and not rest.startswith(b"#"):
-            continue
         following = next((
             item for item in header[offset + 1:]
             if item.strip() and not item.lstrip().startswith(b"#")
         ), b"")
+        if rest and not rest.startswith(b"#"):
+            # An inline list that goes on below: an edit of one line would cut it.
+            labels_multiline = (
+                rest.startswith(b"[") and following[:1] in (b" ", b"\t")
+                and not rest.partition(b" #")[0].rstrip().endswith(b"]"))
+            continue
         labels_multiline = following[:1] in (b" ", b"\t") or following.startswith(b"- ")
         labels_empty_scalar = not labels_multiline
     joined = b"".join(header)
@@ -129,6 +133,22 @@ def without_label_field(raw: bytes) -> bytes:
         lines.extend(scan.lines[scan.close_index:])
         raw = b"".join(lines)
     return raw
+
+
+def other_fields(raw: bytes, owned: frozenset[bytes]) -> str:
+    """The header lines of every top-level field not in ``owned``, and every
+    comment line, verbatim."""
+    scan = inspect(raw)
+    kept: list[bytes] = []
+    if scan.present and scan.closed:
+        keep = True
+        for line in scan.lines[1:scan.close_index]:
+            comment = line.lstrip().startswith(b"#")   # never starts a field
+            if line.strip() and not comment and line[:1] not in (b" ", b"\t", b"-"):
+                keep = line.partition(b":")[0].strip() not in owned
+            if comment or keep and line.strip():
+                kept.append(line.rstrip(b"\r\n") + b"\n")
+    return b"".join(kept).decode("utf-8")
 
 
 def scoring_text(raw: bytes) -> str:

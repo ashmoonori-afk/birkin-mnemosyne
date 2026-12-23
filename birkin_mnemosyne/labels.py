@@ -242,7 +242,7 @@ def _parse(raw: bytes) -> tuple[dict[str, MetadataValue], str]:
         raise LabelError("labels block list cannot be parsed as label strings")
     meta: dict[str, MetadataValue]
     try:
-        meta, body = frontmatter.parse(text)
-    except (AttributeError, TypeError) as exc:
+        meta, body = frontmatter.parse(text, strict=True)
+    except ValueError as exc:
         raise LabelError("mixed frontmatter containers cannot be parsed") from exc
     return meta, body
