@@ -1,6 +1,7 @@
-"""Every CI job runs the suite on every supported OS, and the Python axis of
+"""Every test job runs the suite on every supported OS, and the Python axis of
 each job covers the oldest and newest supported interpreters, so a test
-cannot pass on one OS or Python and never run on another."""
+cannot pass on one OS or Python and never run on another. A separate lint job
+gates the correctness rules."""
 
 from __future__ import annotations
 
@@ -47,8 +48,15 @@ def _matrix_pythons(block: str) -> set[str]:
     return found
 
 
-def test_workflow_has_the_three_suites():
-    assert set(_jobs(WORKFLOW.read_text(encoding="utf-8"))) == {"core", "mcp", "semantic"}
+def test_workflow_has_the_expected_jobs():
+    assert set(_jobs(WORKFLOW.read_text(encoding="utf-8"))) == {
+        "lint", "core", "mcp", "semantic",
+    }
+
+
+def test_lint_job_runs_the_ruff_gate():
+    block = _jobs(WORKFLOW.read_text(encoding="utf-8"))["lint"]
+    assert "python -m ruff check ." in block
 
 
 @pytest.mark.parametrize("job", ["core", "mcp", "semantic"])

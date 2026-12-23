@@ -688,11 +688,28 @@ Install, selection and lifecycle follow the existing 0.7.0 guidance in the
 }
 ```
 
-The current source reuses one `StartupReader` per initialized Hermes provider,
-so repeated prefetches reuse its digest-keyed context cache while changed
-source bytes are still reread. The Hermes README also documents the host's
-opt-in oversized-prefetch spill setting. These additions are unreleased and
-are not in the pinned v0.9.0 provider.
+The current source extends the Hermes provider. These additions are unreleased
+and are not in the pinned v0.9.0 provider or core:
+
+- `birkin_memory_search` accepts the optional MCP query details `synonyms`,
+  `keywords`, `related` and `note_line`, and each hit includes `slug`, `path`,
+  `type`, `polarity`, `created` and `updated`.
+- `birkin_memory_get_note` also returns the current `version`, zone, type,
+  polarity, labels, dates, tags, links, sources and expiry.
+- `birkin_memory_remember` updates an existing note with `mode="append"` or
+  `mode="replace"`. `replace` requires the `expected_version` returned by
+  `birkin_memory_get_note`, and stale versions are refused. An update keeps the
+  note's title, type, confidence, tags and expiry. Optional `labels` and `zone`
+  are accepted. Create never overwrites an existing title, including a file
+  without a stored version.
+- `birkin_memory_index_register` adds one trigger -> document route to the
+  resident INDEX, additively and idempotently. New notes are not routed
+  automatically. The first registration enables the INDEX when it is off;
+  prefetch then returns only documents whose trigger matches the task.
+- One `StartupReader` is kept per initialized provider: a repeated prefetch
+  with unchanged sources reuses the composed context, while source bytes are
+  still reread and verified. The Hermes README also documents when the host
+  spills oversized recall.
 
 ### Context cost (measured fixture)
 
@@ -1070,9 +1087,12 @@ machine load; platform and methodology differ from the historical macOS run.
   operations; model choice still affects placement and linking quality.
   Python's explicit `purge_expired()` maintenance call can delete expired
   notes and is not exposed over MCP.
-- The earlier LongMemEval retrieval and end-to-end QA harnesses are **not yet
-  public** in this repository. Their numbers are omitted here. The companion
-  paper is not a substitute for a committed reproduction harness.
+- The earlier LongMemEval retrieval and end-to-end QA harnesses are **not
+  public** in this repository. The separate, reproducible session-retrieval
+  leaderboard under `benchmarks/leaderboard` now publishes measured
+  LongMemEval_S rows; the earlier end-to-end QA numbers remain omitted. See the
+  [leaderboard](https://github.com/ashmoonori-afk/birkin-mnemosyne/blob/main/benchmarks/leaderboard/LEADERBOARD.md).
+  The companion paper is not a substitute for a committed reproduction harness.
 
 ## Reproduce the benchmark
 
