@@ -49,7 +49,8 @@ core source from this checkout; the pinned v0.9.0 installation is create-only.
   update an existing note with `mode="append"` / `"replace"`. The default
   `create` never overwrites an existing title, including a file whose version is
   missing or zero. `replace` requires the `expected_version` returned by
-  `birkin_memory_get_note`; a stale version is refused. Optional `labels`
+  `birkin_memory_get_note`; a stale version is refused. An update keeps the
+  note's title, type, confidence, tags and expiry. Optional `labels`
   (`null` keeps or infers, `[]` clears) and `zone` (new notes only) match the
   core writer.
 - `birkin_memory_search`: retrieve ranked snippets with `query`, an optional

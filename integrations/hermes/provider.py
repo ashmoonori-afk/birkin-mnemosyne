@@ -309,9 +309,14 @@ class VaultProvider:
                         "expected_version",
                         "mode='replace' requires expected_version "
                         "(the version from birkin_memory_get_note)")
+            if existing is not None and memory.dex.key_for(
+                    existing["title"]) == memory.dex.key_for(title):
+                title = existing["title"]   # a slug names the note; it does not retitle it
             try:
                 path = memory.write_note(
                     title, body, source="hermes", append=mode == "append",
+                    note_type=existing["type"] if existing is not None else "topic",
+                    confidence=existing["confidence"] if existing is not None else 0.7,
                     labels=list(labels) if labels is not None else None,
                     zone=zone, expected_version=expected_version)
             except VersionMismatchError as exc:
@@ -322,13 +327,14 @@ class VaultProvider:
                 raise
             except ValueError as exc:
                 raise InvalidArgument("arguments", str(exc)) from exc
-        try:
-            fields, _ = parse(path.read_text(encoding="utf-8", errors="replace"))
-            version = int(fields.get("version") or 0)
-            labels_now = fields.get("labels") or []
-        except (OSError, TypeError, ValueError):
-            version = 0
-            labels_now = []
+            # Still under the lock: a later writer's version must not be returned.
+            try:
+                fields, _ = parse(path.read_text(encoding="utf-8", errors="replace"))
+                version = int(fields.get("version") or 0)
+                labels_now = fields.get("labels") or []
+            except (OSError, TypeError, ValueError):
+                version = 0
+                labels_now = []
         return {
             "success": True, "title": path.stem,
             "path": path.relative_to(memory.vault).as_posix(),
@@ -390,7 +396,7 @@ class VaultProvider:
                     key = memory.dex.key_for(title)
         if note is None:
             return {"success": False, "error": "Note not found"}
-        fields, body = parse(note)
+        fields, body = parse(note.removeprefix("\ufeff"))   # as the writer reads it
         try:
             version = int(fields.get("version") or 0)
         except (TypeError, ValueError):

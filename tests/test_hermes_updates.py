@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import json
 from pathlib import Path
@@ -172,3 +173,52 @@ def test_update_is_also_refused_outside_a_primary_context(provider):
     ))
     assert not result["success"] and "primary" in result["error"]
     assert call(provider, "birkin_memory_get_note", title="Context")["body"] == "One."
+
+
+@pytest.mark.parametrize("mode", ["append", "replace"])
+def test_update_keeps_the_type_confidence_and_title(provider, tmp_path, mode):
+    note = vault_home(tmp_path) / "people" / "ana-lee.md"
+    note.parent.mkdir(parents=True)
+    note.write_text('---\ntitle: "Ana Lee"\ntype: person\nconfidence: 0.95\n'
+                    'version: 3\n---\n\nBody.\n', encoding="utf-8")
+    result = call(provider, "birkin_memory_remember", title="ana-lee",
+                  mode=mode, expected_version=3, body="More.")
+    assert result["success"] and result["version"] == 4
+    fields, _ = module.parse(note.read_text(encoding="utf-8"))
+    assert fields["title"] == "Ana Lee"
+    assert fields["type"] == "person"
+    assert float(fields["confidence"]) == 0.95
+
+
+def test_returned_version_is_this_write_not_a_later_one(provider, tmp_path, monkeypatch):
+    call(provider, "birkin_memory_remember", title="Log", body="One.")
+    other = module.VaultMemory({"vault_path": str(vault_home(tmp_path))})
+    pending = [True]
+
+    class Lock(module.VaultLock):
+        """Another writer takes the vault as soon as this one releases it."""
+
+        @contextlib.contextmanager
+        def hold(self):
+            with super().hold():
+                yield
+            if pending and pending.pop():
+                other.write_note("Log", "Theirs.", append=True)
+
+    monkeypatch.setattr(module, "VaultLock", Lock)
+    mine = call(provider, "birkin_memory_remember", title="Log",
+                mode="append", body="Two.")
+    assert mine["version"] == 2
+    now = call(provider, "birkin_memory_get_note", title="Log")
+    assert now["version"] == 3 and "Theirs." in now["body"]
+
+
+def test_get_note_version_of_a_bom_file_allows_replace(provider, tmp_path):
+    note = vault_home(tmp_path) / "knowledge" / "bom.md"
+    note.parent.mkdir(parents=True)
+    note.write_bytes(b"\xef\xbb\xbf---\ntitle: Bom\nversion: 4\n---\n\nBody.\n")
+    detail = call(provider, "birkin_memory_get_note", title="Bom")
+    assert detail["version"] == 4 and detail["body"] == "Body."
+    result = call(provider, "birkin_memory_remember", title="Bom", mode="replace",
+                  expected_version=detail["version"], body="New.")
+    assert result["success"] and result["version"] == 5
