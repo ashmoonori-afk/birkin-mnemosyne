@@ -21,6 +21,10 @@
 
 ### Changed
 
+- The Hermes provider keeps one `StartupReader` per initialized provider, so
+  a repeated prefetch with unchanged sources reuses the composed context.
+  Source bytes are still reread and verified every time. Its README documents
+  when the host spills oversized recall.
 - The README's LongMemEval limits now point to the public, reproducible
   session-retrieval leaderboard instead of saying the earlier numbers are
   omitted.

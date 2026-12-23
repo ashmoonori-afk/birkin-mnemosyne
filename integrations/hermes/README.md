@@ -165,6 +165,24 @@ change; the warning does not remove routes or silently rewrite the INDEX.
 New notes are not routed automatically; use `birkin_memory_index_register`
 (or the library/MCP registration surface) when a note should join the INDEX.
 
+By default Hermes injects external recall in full up to a safety ceiling of ten
+times `hooks.output_spill.max_chars` (at least 100,000 characters) and spills
+anything larger. On a host that supports it, the active profile can opt into
+spilling above the threshold itself:
+
+```yaml
+memory:
+  prefetch_spill_enabled: true
+```
+
+Above the shared `hooks.output_spill.max_chars` threshold (default 10,000
+characters), Hermes writes the complete result to a private spill file and
+injects a head/tail preview and its path; the model must read that file to
+recover the middle. `hooks.output_spill.enabled: false` turns both off. The
+setting is captured when the provider is registered,
+so restart Hermes after changing it. The provider's output itself stays
+complete and unchanged; see [Hermes memory providers](https://hermesagent.com/docs/user-guide/features/memory).
+
 Ask Hermes to remember a synthetic fact, then recall it in a new session.
 Unmatched searches return no results. Invalid arguments return an error without
 writing a note. Recall is lexical and multilingual; use keywords likely to occur

@@ -706,6 +706,10 @@ and are not in the pinned v0.9.0 provider or core:
   resident INDEX, additively and idempotently. New notes are not routed
   automatically. The first registration enables the INDEX when it is off;
   prefetch then returns only documents whose trigger matches the task.
+- One `StartupReader` is kept per initialized provider: a repeated prefetch
+  with unchanged sources reuses the composed context, while source bytes are
+  still reread and verified. The Hermes README also documents when the host
+  spills oversized recall.
 
 ### Context cost (measured fixture)
 
