@@ -115,3 +115,13 @@ def test_legacy_prefetch_hits_carry_dates_and_path(provider):
 def test_unknown_search_field_is_still_refused(provider):
     result = call(provider, "birkin_memory_search", query="x", expansions={})
     assert not result["success"] and "unknown search field" in result["error"]
+
+
+def test_every_response_field_is_declared(provider):
+    declared = set(module.ToolResponse.__annotations__)
+    for name, arguments in (
+        ("birkin_memory_remember", {"title": "Alloy", "body": "Zirconium."}),
+        ("birkin_memory_get_note", {"title": "Alloy"}),
+    ):
+        result = call(provider, name, **arguments)
+        assert result["success"] and set(result) <= declared

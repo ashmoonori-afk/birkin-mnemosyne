@@ -38,6 +38,11 @@ def test_package_version_matches_pyproject() -> None:
     )
 
 
+def test_py_typed_marker_is_present_and_declared() -> None:
+    assert (REPO_ROOT / "birkin_mnemosyne" / "py.typed").is_file()
+    assert 'birkin_mnemosyne = ["py.typed"]' in _read("pyproject.toml")
+
+
 _CORE_DEP = re.compile(r'birkin-mnemosyne([<>=!~][^"\s]*)')
 
 
