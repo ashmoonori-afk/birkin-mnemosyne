@@ -24,8 +24,8 @@ import os
 import re
 import stat
 import threading
-from collections.abc import Iterable, Iterator, Mapping
-from datetime import date, datetime, timezone
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -252,140 +252,56 @@ class VaultMemory:
           values or malformed on-disk label metadata raise
           :class:`birkin_mnemosyne.label_values.LabelError` before any write.
         """
-        note_type = note_type if note_type in VALID_TYPES else "topic"
-        # Header-bound strings must stay on one line (a stray newline could
-        # close the frontmatter early and reset the version counter).
-        title = _one_line(title)
-        if tags is not None:   # None = keep the note's tags; [] = clear them
-            tags = [_one_line(t) for t in tags]
-        source = _one_line(source) if source else source
-        # Explicit labels are validated at the boundary before any write: a
-        # malformed list must never partially update a note.
-        label_replacement = (normalize_labels(labels)
-                             if labels is not None else None)
+        return self._write_note(
+            title, body, note_type=note_type, tags=tags, labels=labels,
+            links=links, confidence=confidence, source=source, append=append,
+            ttl_days=ttl_days, polarity=polarity, zone=zone,
+            expected_version=expected_version)
+
+    def _write_note(self, title: str, body: str, *, note_type: str = "topic",
+                    tags: list[str] | None = None,
+                    labels: list[str] | None = None,
+                    links: list[str] | None = None,
+                    confidence: float = 0.7, source: str | None = None,
+                    append: bool = False, ttl_days: int | None = None,
+                    polarity: str | None = None, zone: str | None = None,
+                    expected_version: int | None = None,
+                    now: datetime | None = None,
+                    path: Path | None = None) -> Path:
+        """:meth:`write_note` with two seams for the store layer: ``now``
+        dates the write and its recorded use (default: the clock), and
+        ``path`` names the note file instead of resolving it from ``title``."""
+        note_type, title, tags, source, label_replacement = _write_args(
+            title, note_type, tags, source, labels)
         # Serialize the read->check->write for this note so concurrent writers
         # can't both pass the version check and clobber each other (lost update),
         # and so the file is never half-written under a reader. Path resolution
         # happens INSIDE the lock: rezone() takes the same lock, so a move can't
         # slip between resolve and write (stale path -> duplicate note).
         with VaultLock(self.vault).hold(), _note_lock(_slug(title)):
-            p = self._resolve_path(title, note_type, zone)
+            p = path if path is not None else self._resolve_path(title, note_type, zone)
             rel = p.relative_to(self.vault).as_posix()
-            created = date.today().isoformat()
-            sources: list[str] = []
-            existing_body = ""
-            existing_polarity: str | None = None
-            existing_version = 0
-            existing_tags: list[str] = []
-            existing_labels: tuple[str, ...] | None = None
-            existing_label_line: str | None = None
-            existing_expiry: str | None = None
-            if p.is_file():
-                # Raw bytes keep the label field's exact values; read_labels
-                # rejects malformed label metadata before any rewrite.
-                old_bytes = p.read_bytes()
-                existing_labels = read_labels(old_bytes)
-                old = old_bytes.decode("utf-8-sig")
-                meta, old_body = frontmatter.parse(old)
-                if existing_labels is not None and label_replacement is None:
-                    scan = label_frontmatter.inspect(old_bytes)
-                    assert scan.labels_index is not None
-                    existing_label_line = scan.lines[scan.labels_index].decode("utf-8")
-                created = str(meta.get("created", created))
-                old_sources = meta.get("sources")
-                if isinstance(old_sources, list):
-                    sources = [_one_line(s) for s in old_sources]
-                existing_body = old_body.strip()
-                existing_polarity = str(meta.get("polarity") or "") or None
-                old_tags = meta.get("tags")
-                if isinstance(old_tags, list):
-                    existing_tags = [_one_line(t) for t in old_tags]
-                existing_expiry = str(meta.get("expires_at") or "") or None
-                try:
-                    existing_version = int(meta.get("version") or 0)
-                except (TypeError, ValueError):
-                    existing_version = 0
 
-            if expected_version is not None and int(expected_version) != existing_version:
-                raise VersionMismatchError(
-                    f"expected version {expected_version}, on-disk {existing_version}")
-
-            if source and source not in sources:
-                sources.append(source)
-
-            # Evidence-gated writes (opt-in via `evidence_required: true` in config):
-            # a new note with no prior sources and none provided is refused.
-            if not sources and self.cfg.get("evidence_required"):
-                raise ValueError(
-                    "memory writes require at least one `source` for a new note "
-                    "(evidence_required is enabled in config)")
-
-            if polarity is not None and polarity not in VALID_POLARITIES:
-                raise ValueError(
-                    f"polarity must be one of {sorted(VALID_POLARITIES)}, got {polarity!r}")
-            pol = polarity or existing_polarity or "positive"
-            if pol not in VALID_POLARITIES:   # defensive — bad on-disk value
-                pol = "positive"
-
-            body = body.strip()
-            if append and existing_body:
-                body = existing_body + "\n\n" + body
-
-            # Ensure linked notes appear as wikilinks in a Related section.
-            links = links or []
-            if links:
-                related = " · ".join(f"[[{link}]]" for link in links)
-                if "## Related" not in body:
-                    body += f"\n\n## Related\n{related}"
-
-            # Omitted ``tags``/``ttl_days`` keep what the note already has; an
-            # explicit ``tags=[]`` clears the tags and an explicit ``ttl_days``
-            # sets a new expiry (``0`` removes it).
-            expires_at = existing_expiry if ttl_days is None else None
-            if ttl_days is not None and int(ttl_days) > 0:
-                from datetime import timedelta
-                expires_at = (date.today() + timedelta(days=int(ttl_days))).isoformat()
-            note_tags = existing_tags if tags is None else tags
-
-            # Labels: an explicit list replaces (validated above); None keeps
-            # the existing user-owned field verbatim — spelling, order and an
-            # explicit [] included; a note with no labels field yet gets
-            # deterministic suggestions inferred from the completed note text,
-            # its relative path and the exact INDEX routes bound to that path.
-            # Suggestions never feed tags, title, body or any scoring text.
-            updated = _now_iso()[:10]
-            if label_replacement is not None:
-                label_values = label_replacement
-            elif existing_labels is not None:
-                label_values = existing_labels
-            else:
-                index_topics = tuple(sorted({
+            def index_topics() -> tuple[str, ...]:
+                return tuple(sorted({
                     entry.trigger for entry in MemoryIndex(self.vault).read().entries
                     if entry.document == rel
                 }))
-                probe = _compose_frontmatter(
-                    title=title, note_type=note_type, created=created,
-                    updated=updated, confidence=confidence, sources=sources,
-                    tags=note_tags, expires_at=expires_at, polarity=pol,
-                    version=existing_version + 1) + body + "\n"
-                label_values = suggest_labels(
-                    probe.encode("utf-8"),
-                    LabelContext(path=rel, index_topics=index_topics))
-            labels_line = (
-                existing_label_line if existing_label_line is not None
-                else f"labels: {yaml_label_list(label_values)}\n"
-            )
-            fm = _compose_frontmatter(
-                title=title, note_type=note_type, created=created,
-                updated=updated, confidence=confidence,
-                sources=sources, tags=note_tags, expires_at=expires_at,
-                polarity=pol, version=existing_version + 1,
-                labels_line=labels_line)
-            atomic_write_bytes(p, (fm + body + "\n").encode("utf-8"))
+
+            data = _compose_note(
+                p.read_bytes() if p.is_file() else None, rel=rel,
+                title=title, body=body, note_type=note_type, tags=tags,
+                label_replacement=label_replacement, links=links,
+                confidence=confidence, source=source, append=append,
+                ttl_days=ttl_days, polarity=polarity,
+                expected_version=expected_version,
+                evidence_required=bool(self.cfg.get("evidence_required")),
+                index_topics=index_topics, now=now)
+            atomic_write_bytes(p, data)
             self.dex.note_written(p)
             key = self.dex.key_for_path(p)
             assert key is not None
-            self.dex.record_access(key)   # writing = using
+            self.dex.record_access(key, now)   # writing = using
             return p
 
     def search(self, query: str, limit: int = 8,
@@ -548,6 +464,149 @@ class VaultMemory:
         return index_context + ("\n" if index_context else "") + "\n".join(lines)
 
 # -- module helpers --------------------------------------------------------
+
+def _write_args(title: str, note_type: str, tags: list[str] | None,
+                source: str | None, labels: list[str] | None
+                ) -> tuple[str, str, list[str] | None, str | None,
+                           tuple[str, ...] | None]:
+    """The boundary checks of a note write, before any lock or read:
+    ``(note_type, title, tags, source, label_replacement)``."""
+    note_type = note_type if note_type in VALID_TYPES else "topic"
+    # Header-bound strings must stay on one line (a stray newline could
+    # close the frontmatter early and reset the version counter).
+    title = _one_line(title)
+    if tags is not None:   # None = keep the note's tags; [] = clear them
+        tags = [_one_line(t) for t in tags]
+    source = _one_line(source) if source else source
+    # Explicit labels are validated at the boundary before any write: a
+    # malformed list must never partially update a note.
+    label_replacement = (normalize_labels(labels)
+                         if labels is not None else None)
+    return note_type, title, tags, source, label_replacement
+
+
+def _compose_note(old_bytes: bytes | None, *, rel: str, title: str, body: str,
+                  note_type: str, tags: list[str] | None,
+                  label_replacement: tuple[str, ...] | None,
+                  links: list[str] | None, confidence: float,
+                  source: str | None, append: bool, ttl_days: int | None,
+                  polarity: str | None, expected_version: int | None,
+                  evidence_required: bool,
+                  index_topics: Callable[[], tuple[str, ...]],
+                  now: datetime | None) -> bytes:
+    """The bytes of a note after one write, from its previous bytes (None for
+    a new note) and the arguments of :meth:`VaultMemory.write_note`, already
+    passed through :func:`_write_args`. Pure apart from the clock (``now``
+    None) and ``index_topics``, which is called only when labels are
+    suggested; every store writes the bytes this returns."""
+    today = date.today() if now is None else now.date()
+    created = today.isoformat()
+    sources: list[str] = []
+    existing_body = ""
+    existing_polarity: str | None = None
+    existing_version = 0
+    existing_tags: list[str] = []
+    existing_labels: tuple[str, ...] | None = None
+    existing_label_line: str | None = None
+    existing_expiry: str | None = None
+    if old_bytes is not None:
+        # Raw bytes keep the label field's exact values; read_labels
+        # rejects malformed label metadata before any rewrite.
+        existing_labels = read_labels(old_bytes)
+        old = old_bytes.decode("utf-8-sig")
+        meta, old_body = frontmatter.parse(old)
+        if existing_labels is not None and label_replacement is None:
+            scan = label_frontmatter.inspect(old_bytes)
+            assert scan.labels_index is not None
+            existing_label_line = scan.lines[scan.labels_index].decode("utf-8")
+        created = str(meta.get("created", created))
+        old_sources = meta.get("sources")
+        if isinstance(old_sources, list):
+            sources = [_one_line(s) for s in old_sources]
+        existing_body = old_body.strip()
+        existing_polarity = str(meta.get("polarity") or "") or None
+        old_tags = meta.get("tags")
+        if isinstance(old_tags, list):
+            existing_tags = [_one_line(t) for t in old_tags]
+        existing_expiry = str(meta.get("expires_at") or "") or None
+        try:
+            existing_version = int(meta.get("version") or 0)
+        except (TypeError, ValueError):
+            existing_version = 0
+
+    if expected_version is not None and int(expected_version) != existing_version:
+        raise VersionMismatchError(
+            f"expected version {expected_version}, on-disk {existing_version}")
+
+    if source and source not in sources:
+        sources.append(source)
+
+    # Evidence-gated writes (opt-in via `evidence_required: true` in config):
+    # a new note with no prior sources and none provided is refused.
+    if not sources and evidence_required:
+        raise ValueError(
+            "memory writes require at least one `source` for a new note "
+            "(evidence_required is enabled in config)")
+
+    if polarity is not None and polarity not in VALID_POLARITIES:
+        raise ValueError(
+            f"polarity must be one of {sorted(VALID_POLARITIES)}, got {polarity!r}")
+    pol = polarity or existing_polarity or "positive"
+    if pol not in VALID_POLARITIES:   # defensive — bad on-disk value
+        pol = "positive"
+
+    body = body.strip()
+    if append and existing_body:
+        body = existing_body + "\n\n" + body
+
+    # Ensure linked notes appear as wikilinks in a Related section.
+    links = links or []
+    if links:
+        related = " · ".join(f"[[{link}]]" for link in links)
+        if "## Related" not in body:
+            body += f"\n\n## Related\n{related}"
+
+    # Omitted ``tags``/``ttl_days`` keep what the note already has; an
+    # explicit ``tags=[]`` clears the tags and an explicit ``ttl_days``
+    # sets a new expiry (``0`` removes it).
+    expires_at = existing_expiry if ttl_days is None else None
+    if ttl_days is not None and int(ttl_days) > 0:
+        expires_at = (today + timedelta(days=int(ttl_days))).isoformat()
+    note_tags = existing_tags if tags is None else tags
+
+    # Labels: an explicit list replaces (validated above); None keeps
+    # the existing user-owned field verbatim — spelling, order and an
+    # explicit [] included; a note with no labels field yet gets
+    # deterministic suggestions inferred from the completed note text,
+    # its relative path and the exact INDEX routes bound to that path.
+    # Suggestions never feed tags, title, body or any scoring text.
+    updated = (_now_iso() if now is None
+               else now.astimezone(timezone.utc).isoformat())[:10]
+    if label_replacement is not None:
+        label_values = label_replacement
+    elif existing_labels is not None:
+        label_values = existing_labels
+    else:
+        probe = _compose_frontmatter(
+            title=title, note_type=note_type, created=created,
+            updated=updated, confidence=confidence, sources=sources,
+            tags=note_tags, expires_at=expires_at, polarity=pol,
+            version=existing_version + 1) + body + "\n"
+        label_values = suggest_labels(
+            probe.encode("utf-8"),
+            LabelContext(path=rel, index_topics=index_topics()))
+    labels_line = (
+        existing_label_line if existing_label_line is not None
+        else f"labels: {yaml_label_list(label_values)}\n"
+    )
+    fm = _compose_frontmatter(
+        title=title, note_type=note_type, created=created,
+        updated=updated, confidence=confidence,
+        sources=sources, tags=note_tags, expires_at=expires_at,
+        polarity=pol, version=existing_version + 1,
+        labels_line=labels_line)
+    return (fm + body + "\n").encode("utf-8")
+
 
 _LINE_BREAKS_RE = re.compile(r"[\x00-\x1f\x7f-\x85\u2028\u2029]+")
 

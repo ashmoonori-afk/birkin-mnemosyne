@@ -24,6 +24,20 @@
   vault. It exits 1 when the enabled INDEX has orphans, dangling routes or
   integrity errors, or a capacity budget is exceeded.
 - `py.typed`, PEP 639 license metadata, a ruff CI gate and `CONTRIBUTING.md`.
+- `birkin_mnemosyne.store`: a `MemoryStore` interface over the five memory
+  operations (`remember`, `recall`, `correct`, `forget`, `stats`) with two
+  stores behind it. `FileStore(vault)` is the existing vault and writes
+  through the existing calls; `SqliteStore(path)` keeps the same notes in one
+  SQLite file (standard library only): memories, their index terms, their use
+  counts, their sources, and an `outbox` table in which every save,
+  correction and removal stages its fact in the same transaction as the
+  change. Every memory row carries `source_run`, `source_person`, `scope` and
+  `created_ms`; a memory without a source is refused with `E_SOURCE_MISSING`
+  and nothing is stored. A second writer, in this process or another, is
+  refused with `E_STORE_LOCKED`.
+- `migrate(files_dir, sqlite_path)` moves a vault into a SQLite store in one
+  transaction and reports counts; notes without a source are listed as
+  refused unless a `default_source` is given.
 
 ### Changed
 
@@ -34,6 +48,9 @@
 - The README's LongMemEval limits now point to the public, reproducible
   session-retrieval leaderboard instead of saying the earlier numbers are
   omitted.
+- `VaultMemory.write_note` composes the note through a shared helper that
+  both stores use, so a SQLite memory holds the bytes a vault file would.
+  Its signature and output are unchanged.
 
 ### Fixed
 
@@ -41,6 +58,14 @@
   when its version was non-zero. An existing versionless note could be
   overwritten. Create now checks the index and the resolved on-disk path before
   writing, under the vault lock, and preserves the original bytes.
+
+### Measurement
+
+- On the retrieval benchmark's fixed question set (160 notes, 1,440
+  queries), a directly filled SQLite store and one migrated from the vault
+  return the same notes in the same order, with the same scores, as the
+  vault (`tests/test_store.py`). The store survives 200 kills of a writing
+  process with every committed change and its staged fact intact.
 
 ## 0.9.0 - 2026-10-31
 

@@ -11,17 +11,10 @@ from .capacity import budget_from_env, capacity_report
 from .memory import _is_expired
 from .memory_index import MemoryIndexError
 from .memory_index_integrity import check_index
-from .mnemosyne import Mnemosyne
+from .mnemosyne import ReadOnlyMnemosyne
 from .vault_paths import archived_zone
 
 STALE_LIMIT = 50
-
-
-class _ReadOnly(Mnemosyne):
-    """The engine without its index cache file: the scan stays in memory."""
-
-    def _save_index(self) -> None:
-        self._index_dirty = False
 
 
 def diagnose_vault(vault: str | Path) -> dict[str, Any]:
@@ -33,7 +26,7 @@ def diagnose_vault(vault: str | Path) -> dict[str, Any]:
     lack of routes is not reported as a problem.
     """
     root = Path(vault).resolve()
-    dex = _ReadOnly(root)
+    dex = ReadOnlyMnemosyne(root)
     entries = dex.entries()
     active: list[dict[str, Any]] = []
     archived = 0

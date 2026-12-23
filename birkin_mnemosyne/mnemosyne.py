@@ -414,10 +414,17 @@ def _note_entry(path: Path, rel: str) -> dict[str, Any] | None:
     """Parse one note file into an index entry (module-level for testability)."""
     try:
         raw = path.read_bytes()
-        text = scoring_text(raw)
         st = path.stat()
     except OSError:
         return None
+    return _entry_from_bytes(raw, rel, st.st_mtime, st.st_size)
+
+
+def _entry_from_bytes(raw: bytes, rel: str, mtime: float,
+                      size: int) -> dict[str, Any]:
+    """The index entry of one note document, wherever its bytes are kept
+    (a vault file or a row of :class:`birkin_mnemosyne.store.SqliteStore`)."""
+    text = scoring_text(raw)
     meta, body = frontmatter.parse(text)
     try:
         labels = read_labels(raw)
@@ -425,7 +432,7 @@ def _note_entry(path: Path, rel: str) -> dict[str, Any] | None:
         # Malformed label metadata must never break unfiltered recall nor
         # count as a matching label: the note is indexed with no labels.
         labels = ()
-    title = str(meta.get("title") or path.stem)
+    title = str(meta.get("title") or Path(rel).stem)
     raw_tags = meta.get("tags")
     tags = [str(t) for t in raw_tags] if isinstance(raw_tags, list) else []
     try:
@@ -455,7 +462,7 @@ def _note_entry(path: Path, rel: str) -> dict[str, Any] | None:
         "expires_at": (str(meta["expires_at"])
                        if meta.get("expires_at") else None),
         "summary": summary,
-        "mtime": st.st_mtime, "size": st.st_size,
+        "mtime": mtime, "size": size,
         "doclen": _doc_length(terms), "terms": terms,
     }
 
@@ -1396,3 +1403,10 @@ class Mnemosyne:
             zones = {e["zone"] or "inbox" for e in notes.values()}
             return {"notes": len(notes), "zones": len(zones),
                     "terms": len(self._postings), "stale": len(self.stale())}
+
+
+class ReadOnlyMnemosyne(Mnemosyne):
+    """The engine without its index cache file: the scan stays in memory."""
+
+    def _save_index(self) -> None:
+        self._index_dirty = False
