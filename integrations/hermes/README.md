@@ -11,24 +11,25 @@ The plugin and core library declare Python 3.10 or later. Hermes itself
 requires Python 3.11 or later, so use a Python version supported by your
 Hermes installation when loading the plugin.
 
-Plugin 0.9.0 pins the published `birkin-mnemosyne==0.9.0` core, including
+Plugin 0.9.1 pins the published `birkin-mnemosyne==0.9.1` core, including
 nested-folder recall, task-bound reads, complete topic expansion, scoped
-handoffs, note labels and reversible note cleanup. Use the `v0.9.0` checkout for
+handoffs, note labels and reversible note cleanup. Use the `v0.9.1` checkout for
 the installation below.
 The core `v0.7.0` tag retains the earlier plugin 0.1.0 manifest.
 
 This directory is the plugin source, not an addition to Hermes' built-in provider
 tree. Use the Hermes plugin installer so it prepares the declared
-`birkin-mnemosyne==0.9.0` dependency through Hermes' package manager:
+`birkin-mnemosyne==0.9.1` dependency through Hermes' package manager:
 
 ```text
 hermes plugins validate ./integrations/hermes --install-deps
-hermes plugins install ./integrations/hermes
+hermes plugins install "file://$PWD#integrations/hermes"
 hermes memory setup birkin-mnemosyne
 ```
 
 Run these commands from a checkout of this repository with your intended Hermes
-profile selected. Do not install Python packages directly into a Hermes-managed
+profile selected. The installer asks whether to enable the plugin. Without a terminal
+it cannot ask: run `hermes plugins enable birkin-mnemosyne` before the setup line. Do not install Python packages directly into a Hermes-managed
 environment. After changing the selected provider, start a new session.
 
 The provider uses the home Hermes supplies at initialization, not a global
@@ -37,11 +38,9 @@ separate vault. A default profile is not consulted when another profile is activ
 
 ## Use
 
-The current provider and core source expose seven memory-provider tools. The
-pinned v0.9.0 installation has six: `birkin_memory_index_register`, the
-append/replace update, the query-expansion fields and the metadata returned by
-search and `get_note` are unreleased, so use the matching provider and core
-source from this checkout for them. The two cleanup tools,
+The provider exposes seven memory-provider tools. `birkin_memory_index_register`,
+the append/replace update, the query-expansion fields and the metadata returned
+by search and `get_note` were added in 0.9.1. The two cleanup tools,
 `birkin_memory_forget` and `birkin_memory_restore`, were added in 0.9.0. The
 write tools (`birkin_memory_remember`, `birkin_memory_forget`,
 `birkin_memory_restore` and `birkin_memory_index_register`) run only in a
@@ -51,7 +50,8 @@ primary agent context.
   update an existing note with `mode="append"` / `"replace"`. The default
   `create` never overwrites an existing title, including a file whose version is
   missing or zero. `replace` requires the `expected_version` returned by
-  `birkin_memory_get_note`; a stale version is refused. An update keeps the
+  `birkin_memory_get_note`; a stale version is refused. An edit made by
+  hand does not change the version and is not noticed. An update keeps the
   note's type, confidence, tags and expiry. It also keeps the title when you
   name the note by its slug or key; a full title is written as the note's
   title. Optional `labels`
@@ -80,7 +80,9 @@ primary agent context.
   trigger matches the task; unrouted notes stay reachable with
   `birkin_memory_search`.
 - `birkin_memory_forget`: archive one exact `note`, with an optional `reason`.
-  Preview by default; only `confirm=true` moves the file.
+  Preview by default; only `confirm=true` moves the file. If the note has an
+  INDEX route, a prefetch that matches its trigger fails until you restore the
+  note to its original zone; no tool removes a route.
 - `birkin_memory_restore`: restore an archived `note` to `zone` (default `inbox`).
   Preview by default; only `confirm=true` moves it back. A nested zone is the
   complete new parent, not a prefix for the original directory.
