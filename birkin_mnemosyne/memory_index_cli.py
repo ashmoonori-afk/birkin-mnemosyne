@@ -30,6 +30,12 @@ capture, ``resume`` prints the complete StartupReader bundle with INDEX and
 latest handoff, ``fold`` previews or applies curation-gated retention, and
 ``undo`` restores one journaled transaction through the checked journal.
 
+The ``store`` family exposes the optional SQLite memory store from the
+terminal: ``migrate VAULT DATABASE`` copies a vault into a new SQLite file,
+and ``stats DATABASE``, ``outbox DATABASE`` and ``search DATABASE QUERY``
+inspect one read-only, without taking the writer lock or creating files. The
+vault-only MCP and Hermes tools are not changed by this family.
+
 Invalid input, reads, and migrations surface as a clear stderr message and
 exit status 2, as does a read command pointed at a vault that does not exist
 (which is never created); a failed ``check``, an absent latest handoff and an
@@ -40,6 +46,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import sqlite3
 import sys
 from dataclasses import asdict
 from io import TextIOWrapper
@@ -66,6 +73,8 @@ from .onboarding import run_init
 from .onboarding_plan import plan_init
 from .review_journal import ReviewError
 from .startup import StartupError
+from .store import StoreError
+from .store_cli import add_store_parser, run_store
 
 INVALID_EXIT = 2
 
@@ -94,13 +103,19 @@ class _Arguments(HandoffArguments):
     note_line: str | None = None
     clear_labels: bool = False
     group_by_label: str | None = None
+    store_command: str | None = None
+    store_vault: str | None = None
+    database: str | None = None
+    default_source: str | None = None
+    after: int = 0
 
 
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="mnemosyne",
         description="Initialize a vault, report its health, read its notes, "
-                    "check or split its INDEX, or undo a transaction.",
+                    "check or split its INDEX, undo a transaction, or "
+                    "migrate and inspect a SQLite memory store.",
         allow_abbrev=False,
     )
     _ = parser.add_argument("--vault", type=str, help="vault root directory")
@@ -161,6 +176,7 @@ def _build_parser() -> argparse.ArgumentParser:
         help="explicitly clear the labels field; incompatible with --label",
     )
     add_handoff_parser(commands)
+    add_store_parser(commands)
     return parser
 
 
@@ -223,6 +239,8 @@ def main(argv: list[str] | None = None) -> int:
             return 0 if report["ok"] else 1
         if args.command == "handoff":
             return run_handoff(args, arguments, parser)
+        if args.command == "store":
+            return run_store(args, parser)
 
         assert args.note is not None
         report = split_note(args.vault, args.note, apply=args.apply,
@@ -237,7 +255,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"journal: {report.backup_journal}")
         return 0
     except (HandoffError, LabelError, MemoryIndexError, ReviewError, StartupError,
-            OSError, UnicodeError) as exc:
+            StoreError, sqlite3.Error, OSError, UnicodeError) as exc:
         print(f"{parser.prog}: {exc}", file=sys.stderr)
         return INVALID_EXIT
 
