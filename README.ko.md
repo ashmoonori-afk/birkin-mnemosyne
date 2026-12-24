@@ -706,6 +706,69 @@ AND 필터이며 `null`이나 `[]`는 필터를 켜지 않습니다. 설치·활
 원본 시험 자료의 해시도 같았습니다. 이는 이 고정 자료의 회귀 검증이며,
 임의의 개인 문서에서 회수율을 보장하는 수치는 아닙니다.
 
+## 근거·출처(provenance) 메타데이터 (계약만, 모델 없음)
+
+노트에는 주장이 어떻게 알려졌는지와 어떤 정확한 구절이 뒷받침하는지 선택적
+frontmatter로 적을 수 있습니다. 이번 릴리스는 계약을 정의하고 읽기만 합니다.
+provenance를 생성하지 않고 `write_note`도 바꾸지 않으며 모델, API 키, 네트워크
+호출을 쓰지 않습니다. 검증기는 형태·범위·해시·최소 근거 개수만 검사하며 주장이
+참인지 인용이 정확한지는 판단하지 않습니다. `source`는 제공된 값(노트 키, 제목,
+볼트 상대 경로 또는 다른 노트 식별자)으로만 기록되고 아직 노트로 해석되지 않습니다.
+
+| `basis` | 최소 근거 |
+|---|---|
+| `stated` | 없음 (필드가 없을 때의 기본값) |
+| `deduced` | 1개 이상 |
+| `induced` | 서로 다른 `source` 값 2개 이상에서 나온 2개 이상의 항목 |
+| `observation` | 2개 이상 (같은 source 반복 가능) |
+
+각 `evidence` 항목은 `source`(필수, 공백이 아닌 한 줄 노트 식별자, 최대 200자)와
+최소 하나의 위치 표시자만 허용합니다: `quote`(최대 1000자), `selector`(최대
+300자), `quote_sha256`(소문자 16진수 정확히 64자). `quote`와 `quote_sha256`이
+모두 있으면 해시는 앞뒤 공백을 뺀 UTF-8 인용문의 SHA-256과 같아야 합니다.
+`proof_count`는 디스크에서 선택이며 생략하면 근거 항목 수가 되고, 있으면 그 수와
+같아야 합니다. 파생 `basis`(`deduced`, `induced`, `observation`)에는 비어 있지
+않은 한 줄 `generated_by`와 ISO-8601 날짜/시각 `generated_at`(뒤의 `Z` 허용,
+문자열은 그대로 보관)이 필요합니다. `stated`에서는 둘 다 선택입니다. 알 수 없는
+최상위 frontmatter 필드는 무시합니다.
+
+```yaml
+basis: observation
+evidence:
+  - source: alpha-note
+    quote: "exact sentence"
+  - source: beta-note
+    selector: "## Decision"
+    quote_sha256: "<64 lowercase hex characters>"
+proof_count: 2
+generated_by: "manual-test"
+generated_at: "2026-12-24"
+```
+
+저장소의 frontmatter 파서는 위처럼 목록 항목의 첫 키를 두 칸, 이어지는 키를 네
+칸 들여쓰면 읽습니다. `read_provenance(meta)`는 관대한 판독기입니다. 필드가 없으면
+`basis: stated`, 빈 근거, `valid: true`로 읽고, 형식이 잘못된 메타데이터는 검색·
+목록·읽기를 실패시키지 않으며 `provenance_valid: false`로 표시합니다(오류 문자열은
+직접 API의 `errors`에만 있음). 근거와 맞지 않는 저장된 `proof_count` 대신 실제로
+받아들인 근거 항목 수를 보고합니다. `validate_provenance`는 엄격한 정규화기로
+`EvidenceError`를 던지고, `format_provenance`는 파일을 건드리지 않고 나중 작성자가
+쓸 검증된 필드 줄을 렌더링합니다. Python API와 지연 패키지 내보내기는
+`birkin_mnemosyne.evidence`의 `BASIS_VALUES`, `EvidenceError`,
+`validate_provenance`, `read_provenance`, `format_provenance`,
+`provenance_fields`, `provenance_fields_from_text`입니다. 마지막 두 함수는 구문
+분석된 메타데이터 또는 노트 전체 텍스트에서 평면 읽기 표면을 만듭니다. provenance
+키를 선언했지만 해석할 수 없는 헤더는 필드가 없는 노트로 보지 않고 잘못된 것으로
+보고합니다. 쓰기 시 provenance 생성과 source 해석은 다음 단계에 남겨 둡니다.
+
+읽기 표면은 같은 평면 형태를 씁니다. MCP `memory_search` 결과, `memory_get_note`,
+CLI `mnemosyne search`·`show`, Hermes `birkin_memory_search`·
+`birkin_memory_get_note`·레거시 프리페치 결과는 `basis`, `evidence`,
+`proof_count`, `generated_by`, `generated_at`, `provenance_valid`를 담습니다.
+`memory_list`와 `mnemosyne list` 항목은 가벼운 `basis`, `proof_count`,
+`provenance_valid`만 담습니다. `memory_remember`는 그대로입니다. 손으로 쓴 노트에
+덧붙이거나 교체해도 provenance 블록은 그대로 보존됩니다. provenance는 토큰화되지
+않고 순위를 바꾸지 않으며, 읽기는 기존 동작 외에 새 쓰기를 하지 않습니다.
+
 ## 프로젝트·태스크별 세션 기억 (0.7.0)
 
 모델이나 API 키 없이 진행한 일, 결정, 열린 작업·질문, 다음 단계와 링크를

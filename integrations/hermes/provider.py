@@ -10,6 +10,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Final, Literal, TypeAlias
 
+from birkin_mnemosyne.evidence import provenance_fields_from_text
 from birkin_mnemosyne.frontmatter import parse
 from birkin_mnemosyne.handoff_records import HandoffError, HandoffReceipt
 from birkin_mnemosyne.handoff_session import HandoffSession
@@ -53,6 +54,12 @@ class ToolResponse(MutationResult, total=False):
     links: list[str]
     sources: list[str]
     expires_at: str | None
+    basis: str
+    evidence: list[dict[str, Json]]
+    proof_count: int
+    generated_by: str | None
+    generated_at: str | None
+    provenance_valid: bool
     trigger: str
     document: str
     entries: int
@@ -413,6 +420,14 @@ class VaultProvider:
         for hit in results:
             key = hit["title"]
             entry = entries.get(key, {})
+            text = ""
+            rel = entry.get("rel")
+            if rel:
+                try:
+                    text = (memory.vault / rel).read_text(
+                        encoding="utf-8", errors="replace")
+                except OSError:
+                    text = ""
             enriched.append({
                 **hit,
                 "slug": key,
@@ -421,6 +436,7 @@ class VaultProvider:
                 "polarity": entry.get("polarity", "positive"),
                 "created": entry.get("created", ""),
                 "updated": entry.get("updated", ""),
+                **provenance_fields_from_text(text),
             })
         return enriched
 
@@ -530,6 +546,7 @@ class VaultProvider:
             "links": entry["links"] if entry is not None else fields.get("links") or [],
             "sources": fields.get("sources") or [],
             "expires_at": fields.get("expires_at"),
+            **provenance_fields_from_text(note),
         }
 
     def prefetch(self, query: str, *, session_id: str = "") -> str:
