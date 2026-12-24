@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from .handoff_transcript import JsonValue as Json
+from .token_budget import MAX_RECALL_TOKENS
 
 
 def tool_schemas() -> list[dict[str, Json]]:
@@ -117,6 +118,20 @@ def tool_schemas() -> list[dict[str, Json]]:
                         "type": ["string", "null"],
                         "maxLength": 300,
                         "description": "Optional one-sentence line written like a note that would answer the question.",
+                    },
+                    "max_tokens": {
+                        "type": ["integer", "null"],
+                        "minimum": 1,
+                        "maximum": MAX_RECALL_TOKENS,
+                        "description": (
+                            "Optional estimated-token budget for the returned hits only "
+                            "(ceil(UTF-8 bytes / 4) of each complete hit's canonical JSON, "
+                            "metadata included), not for INDEX or handoff bundles. Rank "
+                            "order is preserved and hits stay whole; a hit that does not "
+                            "fit is skipped, later smaller hits may still fit, and if none "
+                            "fits the top hit is returned whole with over_budget=true. "
+                            "Omitted or null returns the unchanged unbudgeted shape."
+                        ),
                     },
                 },
                 "required": ["query"],
