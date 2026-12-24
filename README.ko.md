@@ -1374,7 +1374,7 @@ from birkin_mnemosyne import (
     StartupReader,      # 검증된 호스트 시작 읽기, 태스크 결합 완전 읽기 포함
     HandoffStore, HandoffScope, HandoffFields,  # 불변 범위별 세션 체크포인트
     VaultMemory,        # write_note / rezone / digest 편의 래퍼
-    MemoryStore, FileStore, SqliteStore, Source, migrate,  # 저장소 인터페이스
+    MemoryStore, FileStore, SqliteStore, ReadOnlySqliteStore, Source, migrate,  # 저장소 인터페이스
     ProfileMemory,      # 백그라운드 검토 역할 프로필 영속화
     ProfileReviewError, # 잘못된 리뷰어 출력
     run_curation_pass,  # 안전한 큐레이션 드라이버
@@ -1447,6 +1447,96 @@ SQLite 저장소와 볼트에서 옮긴 SQLite 저장소 모두 볼트와 같은
   출처가 없는 노트는 `default_source=`를 주지 않으면 `report.refused`에
   남아요. 옮긴 기억마다 `"via": "migrate"`가 붙은 사실 하나를 쌓아요. 읽을 수
   없는 노트가 있으면 이전을 멈춰요. 볼트에 쓰는 다른 프로그램은 먼저 멈춰 주세요. INDEX 라우트와 handoff는 볼트에 남아요.
+
+### 터미널의 SQLite 저장소 명령 (Unreleased)
+
+이제 `mnemosyne store` 명령으로 SQLite 저장소를 터미널에서 다룰 수 있어요.
+`migrate`는 새 SQLite 파일을 쓰고, `stats`, `outbox`, `search`는 읽기만 해요.
+
+```bash
+mnemosyne store migrate my_vault org/memory.db
+mnemosyne store migrate my_vault org/memory.db --default-source run-42:person:ana:org
+mnemosyne store stats org/memory.db
+mnemosyne store outbox org/memory.db --after 0 --limit 100
+mnemosyne store search org/memory.db "ingress dns" --limit 8
+```
+
+`migrate`는 `migrate(Path(VAULT), Path(DATABASE), default_source=...)`를 바로
+호출해요(미리보기 플래그는 없어요). `MigrationReport` 필드와 확인된(절대 경로)
+목적지 경로를 JSON 객체 하나로 출력해요:
+
+```json
+{"memories": 2, "terms": 23, "uses": 1, "zones": 1, "sources": 1,
+ "facts": 2, "refused": [], "database": "/absolute/path/org/memory.db"}
+```
+
+볼트는 바뀌지 않아요. 출처 항목이 없는 노트는 볼트에 남고 `refused`에
+나열돼요. 이때도 보고서는 출력되고, 하나라도 거절되면 종료 코드 1, 아니면
+0이에요. `--default-source RUN:PERSON:SCOPE`는 그런 노트에만 출처를 줘요.
+콜론으로 나눈 첫 필드는 `RUN`, 마지막 필드는 `SCOPE`, 그 사이 전부는
+`PERSON`이에요(`person:ana`도 한 필드). 세 필드는 모두 비어 있으면 안 되고
+`RUN`과 `SCOPE`에는 콜론을 넣을 수 없어요. 볼트가 없거나(`no vault at ...`),
+`--default-source`가 잘못됐거나, 목적지에 이미 기억이 있거나
+(`E_STORE_NOT_EMPTY`), 다른 작성자가 열려 있거나(`E_STORE_LOCKED`),
+목적지를 읽을 수 없으면 stderr에 분명한 메시지를 쓰고 종료 코드 2로 끝나요.
+기억이 없는 초기화된 저장소에는 이전할 수 있고, 이미 기억이 있는 저장소는
+내용을 바꾸지 않고 거절해요.
+
+`stats`는 `SqliteStore.stats()`와 같은 개수를 출력해요:
+
+```json
+{"notes": 2, "zones": 2, "terms": 23, "stale": 0}
+```
+
+`outbox`는 커밋된 사실을 `seq` 순서대로 JSON 배열로 출력해요. 기본값은
+`--after 0 --limit 100`이에요. `--after`는 0 이상, `--limit`은 1 이상이어야
+해요. 각 항목에는 `seq`, `kind`, `key`, `at_ms`, `fact`가 있고, `fact`는
+저장된 JSON 객체예요(예: `version`, `zone`, `source_run`, `source_person`,
+`scope`, `sha256`, 이전한 경우 `"via": "migrate"`):
+
+```json
+[{"seq": 1, "kind": "remember", "key": "ingress-dns", "at_ms": 1798140494383,
+  "fact": {"kind": "remember", "key": "ingress-dns", "at_ms": 1798140494383,
+           "version": 1, "zone": "devops", "source_run": "run-42",
+           "source_person": "person:ana", "scope": "org",
+           "created_ms": 1798140492728, "via": "migrate", "sha256": "<64 hex>"}}]
+```
+
+`search`는 읽기 전용 어휘 회상이고 `--limit`은 1~50(기본 8)이며, MCP
+`memory_search`와 같은 `results` 필드를 돌려줘요:
+
+```json
+{"results": [{"slug": "ingress-dns", "title": "Ingress DNS", "zone": "devops",
+              "type": "topic", "polarity": "positive", "updated": "2026-12-24",
+              "labels": ["date:2026-12-24", "type:topic", "zone:devops"],
+              "snippet": "nginx ingress resolves service DNS.",
+              "related": []}]}
+```
+
+스니펫은 저장된 노트 본문과 질의 용어에서 만들어요. 다른 터미널 읽기처럼
+`store search`는 사용 기록을 남기지 않아요. CLI는 질의와 limit만 노출해요.
+`--zone`, `--include-archive`, 레이블, 질의 확장은 아직 라이브러리의
+`SqliteStore.recall` 또는 `ReadOnlySqliteStore.recall`에서 쓸 수 있어요.
+저장소의 의미 검색은 구현되지 않았어요.
+
+`stats`, `outbox`, `search`는 기존에 초기화된 데이터베이스를
+`ReadOnlySqliteStore`로 SQLite `mode=ro`로 열어요. 깨끗하게 닫힌 저장소는
+`immutable=1`로 읽어서 `-wal`/`-shm` 파일을 새로 만들지 않고, 열려 있는
+작성자가 있으면 이미 있는 WAL을 따라가요. `<file>-lock`을 잡지 않고
+데이터베이스나 스키마를 만들지 않으며, `SqliteStore` 작성자가 열려 있어도
+`StoreLocked`가 나지 않아요. 데이터베이스가 없거나(`store not found`), 빈
+파일이거나 다른 형식의 파일이거나(`not an initialized Mnemosyne store`),
+파일이 깨졌거나 스키마 버전이 다르면 stderr에 분명한 메시지를 쓰고 종료
+코드 2로 끝나요. 없는 경로를 만들어 내지는 않아요.
+
+**이번 범위.** SQLite 저장소는 이 `store` 명령들과 라이브러리 API
+(`SqliteStore`, `ReadOnlySqliteStore`, `migrate`)로만 닿을 수 있어요. MCP
+도구, Hermes 제공자, 나머지 볼트 CLI 명령(`search`/`list`/`show`/`doctor`
+등), INDEX, handoff, 시작 읽기, 의미 검색은 아직 볼트 전용이고 SQLite
+저장소에 연결되지 않았어요. `store migrate` 말고 SQLite 저장소에 쓰는 기능은
+아직 라이브러리에서만 쓸 수 있고, 전역 `--store` 옵션은 없어요. 기존
+`mnemosyne search`, MCP `memory_search`, Hermes 도구는 예전처럼 Markdown
+볼트만 읽어요.
 
 선택 사항인 의미 검색은 이 인터페이스에 들어 있지 않아요. 두 저장소 모두
 표준 라이브러리 코어로 순위를 매겨요.

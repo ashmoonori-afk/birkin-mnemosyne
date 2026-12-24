@@ -1,5 +1,35 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- CLI `mnemosyne store migrate VAULT DATABASE [--default-source
+  RUN:PERSON:SCOPE]` copies a Markdown vault into a SQLite store through
+  `birkin_mnemosyne.store.migrate`, prints the `MigrationReport` fields as
+  JSON plus the resolved `database` path, and leaves the vault unchanged.
+  Notes without a source are listed in `refused` (exit 1) unless a default
+  source is given. A missing vault, invalid default source, non-empty
+  destination (`StoreNotEmpty`) or store error exits 2 with a stderr message.
+- CLI `mnemosyne store stats DATABASE`, `mnemosyne store outbox DATABASE
+  [--after N] [--limit N]` and `mnemosyne store search DATABASE QUERY
+  [--limit N]` expose store counts, committed outbox facts and ranked lexical
+  hits as JSON. These commands are read-only: they take no writer lock,
+  never create a missing database or schema, and work while a `SqliteStore`
+  writer is open. `search` returns the same `results` hit fields as MCP
+  `memory_search` and defaults to 8 hits (1-50); `outbox` defaults to
+  after=0, limit=100.
+- `birkin_mnemosyne.store.ReadOnlySqliteStore`: a read-only observer over an
+  initialized SQLite store, with `stats()`, `outbox()`, `recall()` and
+  `read_doc()`. It opens with `mode=ro` (using `immutable=1` for a cleanly
+  closed store with no WAL sidecars), and raises `StoreError` for a missing,
+  uninitialized, corrupt or wrong-version database.
+
+This vertical slice exposes only the CLI/store surface. MCP, the Hermes
+provider, the vault CLI commands, INDEX, handoffs and semantic retrieval
+remain vault-only and are not wired to SQLite yet; SQLite writes beyond
+migration remain library-only through `SqliteStore`.
+
 ## 0.9.1 - 2026-12-24
 
 ### Added

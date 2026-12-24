@@ -959,3 +959,174 @@ def migrate(files_dir: Path | str, sqlite_path: Path | str, *,
         raise FileNotFoundError(f"no vault at {vault}")
     with SqliteStore(sqlite_path) as store:
         return store._import(vault, default_source, _utc(now))
+
+
+class ReadOnlySqliteStore:
+    """A read-only observer of an initialized :class:`SqliteStore` file.
+
+    It opens SQLite with ``mode=ro`` and ``PRAGMA query_only``, takes no
+    ``<file>-lock``, and never creates a missing file or schema. ``stats``,
+    ``outbox``, ``recall`` and ``read_doc`` read committed rows only, so they
+    work while a writer holds the file. A missing, uninitialized, corrupt or
+    wrong-version file raises :class:`StoreError`.
+    """
+
+    _REQUIRED_TABLES = frozenset({
+        "meta", "memories", "terms", "uses", "zone_uses", "sources", "outbox",
+    })
+
+    def __init__(self, path: Path | str) -> None:
+        self.path = Path(path).expanduser()
+        self._db: sqlite3.Connection | None = None
+        self._mutex = threading.RLock()
+        if not self.path.exists():
+            raise StoreError(f"store not found: {self.path} (nothing was created)")
+        if not self.path.is_file():
+            raise StoreError(f"{self.path} is not a SQLite store file")
+        resolved = self.path.resolve()
+        # A cleanly closed WAL store has no sidecars. `immutable=1` lets
+        # SQLite read it without creating `-shm`/`-wal`; when a writer is open
+        # (or sidecars remain), normal `mode=ro` follows the live WAL.
+        sidecars = (resolved.with_name(resolved.name + "-wal"),
+                    resolved.with_name(resolved.name + "-shm"))
+        uri = resolved.as_uri() + (
+            "?mode=ro&immutable=1" if not any(s.exists() for s in sidecars)
+            else "?mode=ro")
+        try:
+            db = sqlite3.connect(uri, uri=True, isolation_level=None,
+                                 check_same_thread=False)
+        except sqlite3.Error as exc:
+            raise StoreError(f"{self.path}: cannot open store read-only: "
+                             f"{exc}") from exc
+        try:
+            db.execute("PRAGMA query_only = ON")
+            tables = {name for (name,) in db.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'")}
+            missing = sorted(self._REQUIRED_TABLES - tables)
+            if missing:
+                raise StoreError(
+                    f"{self.path} is not an initialized Mnemosyne store "
+                    f"(missing tables: {', '.join(missing)})")
+            row = db.execute(
+                "SELECT value FROM meta WHERE name = 'schema'").fetchone()
+            if row is None:
+                raise StoreError(
+                    f"{self.path} is not an initialized Mnemosyne store "
+                    "(no schema version)")
+            if row[0] != str(SCHEMA_VERSION):
+                raise StoreError(f"{self.path}: schema {row[0]}, this library "
+                                 f"reads {SCHEMA_VERSION}")
+        except sqlite3.Error as exc:
+            db.close()
+            raise StoreError(f"{self.path}: not a readable Mnemosyne store: "
+                             f"{exc}") from exc
+        except BaseException:
+            db.close()
+            raise
+        self._db = db
+
+    def __enter__(self) -> ReadOnlySqliteStore:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+
+    def close(self) -> None:
+        with self._mutex:
+            db, self._db = self._db, None
+            if db is not None:
+                db.close()
+
+    def _connection(self) -> sqlite3.Connection:
+        if self._db is None:
+            raise StoreError(f"{self.path} is closed")
+        return self._db
+
+    @contextlib.contextmanager
+    def _txn(self) -> Iterator[sqlite3.Connection]:
+        """One read transaction, so multi-statement reads see one commit."""
+        db = self._connection()
+        if db.in_transaction:
+            yield db
+            return
+        db.execute("BEGIN")
+        try:
+            yield db
+        finally:
+            if db.in_transaction:
+                db.execute("ROLLBACK")
+
+    # Reuse the writer's row readers against this read-only transaction.
+    def _read_entries(self) -> dict[str, dict[str, Any]]:
+        return SqliteStore._read_entries(self)  # type: ignore[arg-type]
+
+    def _read_dynamics(self) -> dict[str, Any]:
+        return SqliteStore._read_dynamics(self)  # type: ignore[arg-type]
+
+    def stats(self) -> dict[str, int]:
+        """Same counts as :meth:`SqliteStore.stats`, from a fresh read."""
+        with self._mutex:
+            try:
+                with self._txn():
+                    engine = _SqliteEngine(self)  # type: ignore[arg-type]
+                    engine.refresh()
+                    return engine.stats()
+            except sqlite3.Error as exc:
+                raise StoreError(f"{self.path}: cannot read store: "
+                                 f"{exc}") from exc
+
+    def outbox(self, after: int = 0, limit: int = 100) -> list[OutboxFact]:
+        """Committed facts with ``seq > after``, oldest first."""
+        with self._mutex:
+            try:
+                with self._txn() as db:
+                    rows = db.execute(
+                        "SELECT seq, kind, memory_key, at_ms, fact FROM outbox "
+                        "WHERE seq > ? ORDER BY seq LIMIT ?",
+                        (after, limit)).fetchall()
+            except sqlite3.Error as exc:
+                raise StoreError(f"{self.path}: cannot read outbox: "
+                                 f"{exc}") from exc
+        facts: list[OutboxFact] = []
+        for seq, kind, key, at_ms, fact in rows:
+            try:
+                parsed = json.loads(fact)
+            except (TypeError, ValueError) as exc:
+                raise StoreError(f"{self.path}: corrupt outbox fact at seq "
+                                 f"{seq}: {exc}") from exc
+            if not isinstance(parsed, dict):
+                raise StoreError(f"{self.path}: corrupt outbox fact at seq "
+                                 f"{seq}: not a JSON object")
+            facts.append(OutboxFact(seq, kind, key, at_ms, parsed))
+        return facts
+
+    def recall(self, query: str, limit: int = 8, *, zone: str | None = None,
+               include_archive: bool = False,
+               expansions: Mapping[str, Any] | None = None,
+               labels: Iterable[str] | None = None,
+               now: datetime | None = None) -> list[dict[str, Any]]:
+        """Ranked hits with the same fields as :meth:`SqliteStore.recall`."""
+        with self._mutex:
+            try:
+                with self._txn():
+                    engine = _SqliteEngine(self)  # type: ignore[arg-type]
+                    return engine.search(
+                        query, limit=limit, zone=zone,
+                        include_archive=include_archive, now=now,
+                        expansions=expansions, labels=labels)
+            except sqlite3.Error as exc:
+                raise StoreError(f"{self.path}: cannot read store: "
+                                 f"{exc}") from exc
+
+    def read_doc(self, key: str) -> bytes | None:
+        """The stored note bytes for ``key``, or None if no row has it."""
+        with self._mutex:
+            try:
+                with self._txn() as db:
+                    row = db.execute(
+                        "SELECT doc FROM memories WHERE key = ?",
+                        (key,)).fetchone()
+            except sqlite3.Error as exc:
+                raise StoreError(f"{self.path}: cannot read memory: "
+                                 f"{exc}") from exc
+        return None if row is None else bytes(row[0])

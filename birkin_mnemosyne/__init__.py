@@ -103,6 +103,7 @@ _EXPORTS = {
     "MemoryStore": "birkin_mnemosyne.store",
     "FileStore": "birkin_mnemosyne.store",
     "SqliteStore": "birkin_mnemosyne.store",
+    "ReadOnlySqliteStore": "birkin_mnemosyne.store",
     "Source": "birkin_mnemosyne.store",
     "SourceMissing": "birkin_mnemosyne.store",
     "StoreLocked": "birkin_mnemosyne.store",

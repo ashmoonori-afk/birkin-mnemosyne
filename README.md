@@ -1433,7 +1433,7 @@ from birkin_mnemosyne import (
     StartupReader,      # verified host startup reads, with task-bound complete reads
     HandoffStore, HandoffScope, HandoffFields,  # immutable scoped session checkpoints
     VaultMemory,        # ergonomic write_note / rezone / digest wrapper
-    MemoryStore, FileStore, SqliteStore, Source, migrate,  # the store seam
+    MemoryStore, FileStore, SqliteStore, ReadOnlySqliteStore, Source, migrate,  # the store seam
     ProfileMemory,      # background-reviewed role-profile persistence
     ProfileReviewError, # invalid reviewer output
     run_curation_pass,  # the safe curation driver
@@ -1506,6 +1506,99 @@ returns the vault's notes in the vault's order with the vault's scores.
   `report.refused` unless you pass `default_source=`. Each moved memory
   stages one fact marked `"via": "migrate"`. A note that cannot be read
   stops the migration. Stop other writers to the vault first. INDEX routes and handoffs stay in the vault.
+
+### Store commands in the terminal (Unreleased)
+
+The store is reachable from `mnemosyne` through the `store` family. `migrate`
+writes a new SQLite file; `stats`, `outbox` and `search` only read.
+
+```bash
+mnemosyne store migrate my_vault org/memory.db
+mnemosyne store migrate my_vault org/memory.db --default-source run-42:person:ana:org
+mnemosyne store stats org/memory.db
+mnemosyne store outbox org/memory.db --after 0 --limit 100
+mnemosyne store search org/memory.db "ingress dns" --limit 8
+```
+
+`migrate` calls `migrate(Path(VAULT), Path(DATABASE), default_source=...)`
+immediately (there is no preview flag) and prints one JSON object with the
+`MigrationReport` fields plus the resolved destination:
+
+```json
+{"memories": 2, "terms": 23, "uses": 1, "zones": 1, "sources": 1,
+ "facts": 2, "refused": [], "database": "/absolute/path/org/memory.db"}
+```
+
+The vault is never changed. Notes without a source entry are left behind and
+listed in `refused`; the report is still printed, and the command exits 1 when
+any note was refused and 0 otherwise. `--default-source RUN:PERSON:SCOPE`
+supplies a source for those notes only. The first colon-separated field is
+`RUN`, the last is `SCOPE`, and everything between is `PERSON` (so
+`person:ana` is one field); all three must be non-empty, and `RUN` and `SCOPE`
+cannot contain a colon. A missing vault (`no vault at ...`), invalid
+`--default-source`, a non-empty destination (`E_STORE_NOT_EMPTY`), another
+open writer (`E_STORE_LOCKED`), or an unreadable destination exits 2 with a
+clear stderr message. An existing initialized store with no memories can be
+migrated into; a store that already holds memories is refused without changing
+them.
+
+`stats` prints the same counts as `SqliteStore.stats()`:
+
+```json
+{"notes": 2, "zones": 2, "terms": 23, "stale": 0}
+```
+
+`outbox` prints a JSON array of committed facts in `seq` order, with defaults
+`--after 0 --limit 100`. `--after` must be 0 or more and `--limit` must be 1 or
+more. Each element has `seq`, `kind`, `key`, `at_ms`, and `fact` (the stored
+JSON object with keys such as `version`, `zone`, `source_run`, `source_person`,
+`scope`, `sha256`, and for migration `"via": "migrate"`):
+
+```json
+[{"seq": 1, "kind": "remember", "key": "ingress-dns", "at_ms": 1798140494383,
+  "fact": {"kind": "remember", "key": "ingress-dns", "at_ms": 1798140494383,
+           "version": 1, "zone": "devops", "source_run": "run-42",
+           "source_person": "person:ana", "scope": "org",
+           "created_ms": 1798140492728, "via": "migrate", "sha256": "<64 hex>"}}]
+```
+
+`search` is read-only lexical recall with `--limit` from 1 to 50 (default 8)
+and returns the same `results` fields as MCP `memory_search`:
+
+```json
+{"results": [{"slug": "ingress-dns", "title": "Ingress DNS", "zone": "devops",
+              "type": "topic", "polarity": "positive", "updated": "2026-12-24",
+              "labels": ["date:2026-12-24", "type:topic", "zone:devops"],
+              "snippet": "nginx ingress resolves service DNS.",
+              "related": []}]}
+```
+
+The snippet is taken from the stored note text and the query terms. Like the
+other terminal reads, `store search` records no access. The CLI exposes only
+the query and limit; `--zone`, `--include-archive`, labels and query
+expansions remain available through `SqliteStore.recall` or
+`ReadOnlySqliteStore.recall` in the library. The store's semantic leg is not
+implemented.
+
+`stats`, `outbox` and `search` open an existing, initialized database through
+`ReadOnlySqliteStore` with SQLite `mode=ro`; a cleanly closed store is read
+with `immutable=1` so no `-wal`/`-shm` sidecars are created, while an active
+writer's existing WAL is followed. They never acquire `<file>-lock`, never
+create the database or schema, and do not raise `StoreLocked` while a
+`SqliteStore` writer is open. A missing database (`store not found`), an empty
+or foreign file (`not an initialized Mnemosyne store`), a corrupt file, or a
+schema version mismatch exits 2 with a clear stderr message; a missing path is
+not created.
+
+**Scope of this slice.** The SQLite store is reachable only through these
+`store` commands and the library API (`SqliteStore`, `ReadOnlySqliteStore`,
+`migrate`). MCP tools, the Hermes provider, the other vault CLI commands
+(`search`/`list`/`show`/`doctor` and the rest), INDEX, handoffs, startup reads
+and semantic retrieval remain vault-only and are not wired to the SQLite
+store. Writes to a SQLite store other than `store migrate` are library-only
+for now; there is no global `--store` option. The existing `mnemosyne search`,
+MCP `memory_search` and Hermes tools keep reading the Markdown vault exactly
+as before.
 
 The optional semantic leg is not part of this interface; both stores rank
 with the stdlib core.
