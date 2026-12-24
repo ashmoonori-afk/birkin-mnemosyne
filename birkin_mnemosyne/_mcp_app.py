@@ -40,6 +40,12 @@ from .mnemosyne import ARCHIVE_ZONE, expansion_weights, normalize_zone, slug, to
 from .note_lifecycle import forget_note, require_one_note, restore_note
 from .review_journal import ReviewError
 from .startup import StartupError, StartupReader
+from .token_budget import (
+    MAX_RECALL_TOKENS,
+    BudgetError,
+    canonical_json_tokens,
+    pack_items,
+)
 from .vault_lock import LOCK_FILE, VaultLock
 from .vault_paths import archived_zone, checked_note_path
 
@@ -285,6 +291,11 @@ def create_server(vault: Path, *, evidence_required: bool = False,
         labels: Annotated[list[str] | None, Field(
             description="only notes carrying every 'namespace:value' label "
             + "(AND); '[]' or omitted = no filter")] = None,
+        max_tokens: Annotated[int | None, Field(
+            strict=True, ge=1, le=MAX_RECALL_TOKENS,
+            description="optional estimated-token budget for returned hits "
+            "(ceil(UTF-8 bytes / 4) of each complete hit's canonical JSON, "
+            "metadata included); omitted = unlimited")] = None,
     ) -> dict[str, Any]:
         """Search memory notes (BM25 + usage decay + zone priority).
 
@@ -297,6 +308,18 @@ def create_server(vault: Path, *, evidence_required: bool = False,
         An optional `labels` list (AND) restricts hits to notes carrying
         every label before ranking; an empty or omitted list never changes
         scores or ordering. Returned hits carry the notes' stored labels.
+
+        `max_tokens` is an optional approximate budget for the ranked hits
+        returned by this call only (not for startup reads, INDEX or handoff
+        bundles). It estimates each complete hit, metadata included, as
+        ceil(UTF-8 bytes / 4) of canonical JSON: a deterministic, conservative
+        estimate, not a model tokenizer. Rank order is preserved; hits stay
+        whole, a hit that does not fit is skipped, and later smaller hits may
+        still fit. If no hit fits, the top hit is returned whole and marked
+        `over_budget`. When omitted the result is exactly {"results": hits};
+        with a budget it adds `budget` metadata (`max_tokens`, `used_tokens`,
+        `omitted`, `truncated`, `over_budget`, `estimator`). The budget never
+        changes scores or ordering and never truncates a hit.
 
         Returns ranked hits with a snippet around the matched terms. Searching
         does not count as using a note; memory_get_note does."""
@@ -326,6 +349,13 @@ def create_server(vault: Path, *, evidence_required: bool = False,
                 "snippet": _snippet(body, terms),
                 "related": [slug(t) for t in h["links"][:3]],
             })
+        if max_tokens is not None:
+            try:
+                packed = pack_items(results, max_tokens=max_tokens,
+                                    cost=canonical_json_tokens)
+            except BudgetError as exc:
+                raise ToolError(str(exc)) from exc
+            return {"results": list(packed.items), "budget": packed.metadata()}
         return {"results": results}
 
     @server.tool(annotations=_mutating("Get note", destructive=False))
