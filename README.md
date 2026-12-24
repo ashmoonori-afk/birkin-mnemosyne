@@ -747,6 +747,77 @@ the frozen corpus, query and expansion fixture hashes are unchanged. This
 is a regression check on that fixed corpus, not a recall guarantee for
 arbitrary private documents.
 
+## Evidence and provenance metadata (contract only, zero model)
+
+Notes can carry optional frontmatter saying how a claim is known and which
+exact passages support it. This release defines and reads the contract only:
+nothing generates provenance, `write_note` is unchanged, and no model, API key
+or network call is involved. Validation checks shape, bounds, hashes and
+minimum support counts, never whether a claim is true or a quote is accurate.
+`source` is recorded as provided (a note key, title, vault-relative path or
+other note identifier); it is not resolved to a note yet.
+
+| `basis` | minimum evidence |
+|---|---|
+| `stated` | none (the default when the fields are absent) |
+| `deduced` | at least 1 item |
+| `induced` | at least 2 items from at least 2 distinct `source` values |
+| `observation` | at least 2 items (sources may repeat) |
+
+Each `evidence` item allows only `source` (required, non-empty one-line note
+identifier, at most 200 characters) plus at least one locator: `quote`
+(at most 1000 characters), `selector` (at most 300) or `quote_sha256`
+(exactly 64 lowercase hex characters). When both `quote` and `quote_sha256`
+are present, the hash must equal SHA-256 of the trimmed UTF-8 quote.
+`proof_count` is optional on disk, defaults to the number of evidence items
+and must match it when present. A derived basis (`deduced`, `induced`,
+`observation`) also requires non-empty single-line `generated_by` and an
+ISO-8601 `generated_at` date or datetime (a trailing `Z` is accepted; the
+string is kept as given); both are optional for `stated`. Unknown top-level
+frontmatter fields are ignored.
+
+```yaml
+basis: observation
+evidence:
+  - source: alpha-note
+    quote: "exact sentence"
+  - source: beta-note
+    selector: "## Decision"
+    quote_sha256: "<64 lowercase hex characters>"
+proof_count: 2
+generated_by: "manual-test"
+generated_at: "2026-12-24"
+```
+
+The repository's frontmatter parser reads this when each list item's first key
+is at two spaces and its continuation keys are at four spaces, as above.
+`read_provenance(meta)` is the tolerant reader: absent fields read as
+`basis: stated` with empty evidence, `valid: true`; malformed metadata never
+fails a search, list or read and surfaces `provenance_valid: false` (error
+strings stay in the direct API's `errors`). It reports the accepted evidence
+count, never a stored `proof_count` that disagrees with the evidence.
+`validate_provenance` is the strict normaliser and raises `EvidenceError`;
+`format_provenance` renders validated field lines for a future writer without
+touching files. The Python API and lazy package exports are `BASIS_VALUES`,
+`EvidenceError`, `validate_provenance`, `read_provenance`,
+`format_provenance`, `provenance_fields` and `provenance_fields_from_text` in
+`birkin_mnemosyne.evidence`. The last two build the flat read-surface payload
+from parsed metadata or from a note's full text; a header that declares
+provenance keys but cannot be parsed is reported invalid rather than mistaken
+for absent metadata.
+Generating provenance on write and resolving sources belong to a later phase.
+
+Read surfaces use one flat shape. MCP `memory_search` hits,
+`memory_get_note`, CLI `mnemosyne search` and `show`, and Hermes
+`birkin_memory_search`, `birkin_memory_get_note` and legacy prefetch hits
+carry `basis`, `evidence`, `proof_count`, `generated_by`, `generated_at` and
+`provenance_valid`. `memory_list` entries and `mnemosyne list` entries carry
+the lightweight `basis`, `proof_count` and `provenance_valid`.
+`memory_remember` is unchanged. Appending to or replacing a hand-written note
+keeps its provenance block verbatim. Provenance is not tokenized and does not
+alter ranking, and reading a note never adds writes beyond the existing
+behavior.
+
 ## Scoped session handoffs (0.7.0)
 
 Capture work, decisions, open items, open questions, next step and links without

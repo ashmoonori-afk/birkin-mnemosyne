@@ -27,13 +27,14 @@ from .consolidation import Answer, Choice, Consolidation, NoteSnapshot, RetireCh
 from .curation import evaluate_plan
 from .curation_contract import PLAN_VERSION, CurationOutcome
 from .curation_prompt import build_plan_prompt, mechanical_catalog
+from .evidence import provenance_fields_from_text
 from .handoff_context import scope_from_defaults
 from .handoff_records import HandoffError
 from .identity_reader import IdentityReader, IdentityReadError
 from .kibitzer import KibitzerAdapter
 from .label_values import LabelError, normalize_labels
 from .memory import VaultMemory, VersionMismatchError, _is_expired, _snippet
-from .memory_index import JsonValue, MemoryIndex, MemoryIndexError
+from .memory_index import MemoryIndex, MemoryIndexError
 from .memory_index_integrity import check_index
 from .memory_index_migration import split_note
 from .mnemosyne import ARCHIVE_ZONE, expansion_weights, normalize_zone, slug, tokenize
@@ -209,6 +210,14 @@ def _note_preview(note: NoteSnapshot) -> dict[str, Any]:
             "body_chars": len(note.body)}
 
 
+def _quiet_note_text(vault: Path, rel: str) -> str:
+    """A note's text for tolerant metadata reads; never raises."""
+    try:
+        return (vault / rel).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+
+
 def create_server(vault: Path, *, evidence_required: bool = False,
                   identity_root: Path | None = None,
                   require_memory_index: bool = False,
@@ -256,10 +265,11 @@ def create_server(vault: Path, *, evidence_required: bool = False,
                             "use memory_search or memory_list")
         return key, meta
 
-    def _read(meta: dict[str, Any]) -> tuple[dict[str, Any], str]:
+    def _read(meta: dict[str, Any]) -> tuple[dict[str, Any], str, str]:
         text = (vault / meta["rel"]).read_text(encoding="utf-8",
                                                errors="replace")
-        return frontmatter.parse(text)
+        fm, body = frontmatter.parse(text)
+        return fm, body, text
 
     @server.tool(annotations=_READ)
     def memory_search(
@@ -314,8 +324,9 @@ def create_server(vault: Path, *, evidence_required: bool = False,
                             include_archive=include_archive,
                             expansions=expansions or None,
                             labels=wanted):
+            text = ""
             try:
-                _, body = _read(h)
+                _, body, text = _read(h)
             except OSError:
                 body = h["summary"]
             results.append({
@@ -325,6 +336,7 @@ def create_server(vault: Path, *, evidence_required: bool = False,
                 "labels": h.get("labels", []),
                 "snippet": _snippet(body, terms),
                 "related": [slug(t) for t in h["links"][:3]],
+                **provenance_fields_from_text(text),
             })
         return {"results": results}
 
@@ -339,7 +351,7 @@ def create_server(vault: Path, *, evidence_required: bool = False,
         ranking. Pass `version` back as expected_version to replace it."""
         key, meta = _require_note(note)
         try:
-            fm, body = _read(meta)
+            fm, body, text = _read(meta)
         except OSError as exc:
             raise ToolError(f"cannot read note: {exc}") from exc
         dex.record_access(key)
@@ -354,7 +366,8 @@ def create_server(vault: Path, *, evidence_required: bool = False,
                 "labels": meta.get("labels", []),
                 "sources": fm.get("sources") or [],
                 "updated": meta["updated"],
-                "expires_at": meta.get("expires_at"), "body": body.strip()}
+                "expires_at": meta.get("expires_at"), "body": body.strip(),
+                **provenance_fields_from_text(text)}
 
     @server.tool(annotations=_READ)
     def memory_list(
@@ -378,7 +391,8 @@ def create_server(vault: Path, *, evidence_required: bool = False,
         except LabelError as exc:
             raise ToolError(str(exc)) from exc
         z = _zone_name(zone)
-        notes: list[dict[str, JsonValue]] = []
+        notes: list[dict[str, Any]] = []
+        rels: dict[str, str] = {}
         label_counts: dict[str, int] = {}
         for s, e in dex.entries().items():
             if _is_expired(e):
@@ -401,12 +415,17 @@ def create_server(vault: Path, *, evidence_required: bool = False,
                           "zone": e["zone"] or "inbox",
                           "polarity": e["polarity"], "updated": e["updated"],
                           "labels": e.get("labels", [])})
+            rels[s] = e["rel"]
             for label in normalized:
                 label_counts[label] = label_counts.get(label, 0) + 1
         notes.sort(key=lambda n: (n["updated"], n["slug"]), reverse=True)
+        page = notes[offset:offset + limit]
+        for note in page:
+            note.update(provenance_fields_from_text(
+                _quiet_note_text(vault, rels[note["slug"]]), full=False))
         return {"total": len(notes), "offset": offset,
                 "label_counts": label_counts,
-                "notes": notes[offset:offset + limit]}
+                "notes": page}
 
     @server.tool(annotations=_mutating("Remember", destructive=True))
     def memory_remember(
@@ -467,7 +486,7 @@ def create_server(vault: Path, *, evidence_required: bool = False,
                 s = dex.key_for(title) or s
             current = 0
             if existing is not None:
-                fm, _ = _read(existing)
+                fm, _, _ = _read(existing)
                 try:
                     current = int(fm.get("version") or 0)
                 except (TypeError, ValueError):

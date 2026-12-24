@@ -64,10 +64,13 @@ primary agent context.
   and `note_line` widen the query at search time exactly like the MCP
   `memory_search` fields; nothing is stored and a search without them ranks as
   before. Hits also carry `slug`, `path`, `type`, `polarity`, `created` and
-  `updated`.
+  `updated`, plus the provenance fields `basis`, `evidence`, `proof_count`,
+  `generated_by`, `generated_at` and `provenance_valid`. Legacy prefetch hits
+  (when no handoff/INDEX bundle applies) carry the same fields.
 - `birkin_memory_get_note`: read the full body of a selected `title` and its
   current `version`, zone, type, polarity, labels, dates, tags, links, sources
-  and expiry.
+  and expiry, plus `basis`, `evidence`, `proof_count`, `generated_by`,
+  `generated_at` and `provenance_valid`.
 - `birkin_memory_index`: read the resident INDEX or expand a complete `topic`
   copied from its topic map.
 - `birkin_memory_index_register`: add one exact `trigger` -> `document` route
@@ -241,6 +244,37 @@ for hit in memory.search("ingress dns", limit=8, labels=["project:Infra"]):
     print(hit["title"], hit["labels"])
 # ingress-dns ['lang:en', 'project:Infra']
 ```
+
+## Provenance metadata (read-only contract)
+
+The unreleased evidence contract lets a note's frontmatter declare how a claim
+is known (`stated`, `deduced`, `induced` or `observation`) and which exact
+evidence items support it. The provider only reads it: no model or API key is
+used, writing is unchanged, and no provenance is generated. `source` values are
+recorded as provided and are not resolved to notes yet.
+
+Returned fields, flat and identical by name to the MCP and CLI read surfaces:
+
+- `birkin_memory_search` hits and legacy prefetch hits return `basis`,
+  `evidence`, `proof_count`, `generated_by`, `generated_at` and
+  `provenance_valid`.
+- `birkin_memory_get_note` returns the same six fields beside its existing
+  metadata. Reading a note still counts as a use; search and prefetch do not.
+- Notes without provenance fields read as `basis: "stated"`, `evidence: []`,
+  `proof_count: 0`, `generated_by: null`, `generated_at: null` and
+  `provenance_valid: true`. Existing notes keep their ranking.
+- Malformed provenance never fails a search, prefetch or get: the note is
+  still returned with its best-effort sanitised fields and
+  `provenance_valid: false`. `proof_count` is always the number of accepted
+  evidence items, not a stored value that disagrees.
+
+`evidence` is a list of objects with only `source` plus at least one of
+`quote`, `selector` or `quote_sha256`; derived bases (`deduced`, `induced`,
+`observation`) also need `generated_by` and an ISO-8601 `generated_at`.
+`birkin_memory_remember` does not accept provenance input, and appending to or
+replacing a hand-written note keeps its provenance block verbatim. See the
+[main README provenance section](../../README.md#evidence-and-provenance-metadata-contract-only-zero-model)
+for the full schema rules and indentation the frontmatter parser expects.
 
 ## Session handoffs
 
