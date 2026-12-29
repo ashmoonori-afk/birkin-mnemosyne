@@ -4,6 +4,7 @@
 
 ### Added
 
+- Hermes ranked prefetch can skip unchanged notes already sent in the conversation with `MNEMOSYNE_PREFETCH_SKIP_REPEATS=1`.
 - Optional deterministic token budgets for ranked recall. MCP `memory_search`,
   Hermes `birkin_memory_search` and CLI `mnemosyne search --max-tokens` accept
   an integer budget from 1 to 200000 and report `budget` metadata only when one
