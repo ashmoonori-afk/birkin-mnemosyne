@@ -4,6 +4,21 @@
 
 ### Added
 
+- Optional deterministic token budgets for ranked recall. MCP `memory_search`,
+  Hermes `birkin_memory_search` and CLI `mnemosyne search --max-tokens` accept
+  an integer budget from 1 to 200000 and report `budget` metadata only when one
+  is set. The estimate is `ceil(UTF-8 bytes / 4)` over each complete returned
+  hit's canonical JSON (metadata included, not only the snippet), not a model
+  tokenizer. Rank order is preserved and hits stay whole: an oversized hit is
+  skipped so later smaller hits may fit; if none fits, the top-ranked hit is
+  returned whole and marked `over_budget`. Omitted budgets keep existing
+  payloads, results and ordering unchanged.
+- `birkin_mnemosyne.token_budget` provides the pure packer
+  (`pack_items`/`Packed.metadata()`). Hermes legacy ranked lexical prefetch
+  can opt in separately with `VaultProvider(prefetch_max_tokens=N)` or
+  `MNEMOSYNE_PREFETCH_MAX_TOKENS`; omitted hits (or an over-budget top hit)
+  append a visible recall-budget trailer to the valid JSON hits. Invalid
+  constructor or environment values raise `ValueError`.
 - Evidence/provenance metadata contract for notes (zero model, read-only in this
   phase). New stdlib module `birkin_mnemosyne.evidence` with `BASIS_VALUES`
   (`stated`, `deduced`, `induced`, `observation`), deterministic minimum
@@ -29,6 +44,15 @@
   `write_note` and `memory_remember` are unchanged; handwritten provenance
   blocks are preserved verbatim on append/replace. Ranking and access tracking
   are unchanged.
+
+### Unchanged
+
+- Complete startup bundles, resident/topic INDEX views, INDEX registration
+  results and handoff prefetch are never trimmed or altered by a recall
+  budget. Hermes `prefetch` keeps its complete `StartupReader` bundle when a
+  managed INDEX is enabled and its complete handoff bundle when handoff context
+  exists, regardless of `prefetch_max_tokens`; host spill or a budgeted
+  `birkin_memory_search` remain the bounded alternatives.
 
 ## 0.9.1 - 2026-12-24
 

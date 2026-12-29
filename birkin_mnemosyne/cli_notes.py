@@ -22,6 +22,11 @@ from .evidence import declared_provenance_fields, provenance_fields_from_text
 from .label_values import LabelError, normalize_labels
 from .memory import _is_expired, _snippet
 from .mnemosyne import ARCHIVE_ZONE, Mnemosyne, expansion_weights, normalize_zone, slug, tokenize
+from .token_budget import (
+    MAX_RECALL_TOKENS,
+    canonical_json_tokens,
+    pack_items,
+)
 from .vault_paths import archived_zone
 
 NOTE_COMMANDS = ("search", "list", "show")
@@ -61,6 +66,10 @@ def add_notes_parsers(
     _ = search.add_argument(
         "--note-line", dest="note_line", default=None,
         help="one sentence written like a note that would answer the question")
+    _ = search.add_argument(
+        "--max-tokens", dest="max_tokens", type=int, default=None,
+        help="optional estimated-token budget for returned hits, "
+        f"1-{MAX_RECALL_TOKENS} (default: unlimited)")
     listed = commands.add_parser(
         "list", help="list notes newest first as JSON", allow_abbrev=False,
     )
@@ -161,6 +170,10 @@ def _note_line(value: str | None, parser: argparse.ArgumentParser) -> str | None
 def _search(dex: Mnemosyne, args: argparse.Namespace,
             parser: argparse.ArgumentParser) -> int:
     limit = _bounded(args.limit, SEARCH_LIMIT_MAX, "--limit", parser)
+    max_tokens = (
+        None if args.max_tokens is None
+        else _bounded(args.max_tokens, MAX_RECALL_TOKENS, "--max-tokens", parser)
+    )
     zone = _zone(args.zone, parser)
     expansions = {tier: value for tier, value in (
         ("synonyms", _expansion(args.synonyms, "--synonym", parser)),
@@ -188,6 +201,11 @@ def _search(dex: Mnemosyne, args: argparse.Namespace,
             "related": [slug(title) for title in hit["links"][:3]],
             **declared_provenance_fields(text),
         })
+    if max_tokens is not None:
+        packed = pack_items(results, max_tokens=max_tokens,
+                            cost=canonical_json_tokens)
+        return _print({"results": list(packed.items),
+                       "budget": packed.metadata()})
     return _print({"results": results})
 
 
