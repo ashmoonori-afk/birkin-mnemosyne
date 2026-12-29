@@ -11,6 +11,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Final, Literal, TypeAlias
 
+from birkin_mnemosyne.evidence import provenance_fields_from_text
 from birkin_mnemosyne.frontmatter import parse
 from birkin_mnemosyne.handoff_records import HandoffError, HandoffReceipt
 from birkin_mnemosyne.handoff_session import HandoffSession
@@ -62,6 +63,12 @@ class ToolResponse(MutationResult, total=False):
     links: list[str]
     sources: list[str]
     expires_at: str | None
+    basis: str
+    evidence: list[dict[str, Json]]
+    proof_count: int
+    generated_by: str | None
+    generated_at: str | None
+    provenance_valid: bool
     trigger: str
     document: str
     entries: int
@@ -565,6 +572,7 @@ class VaultProvider:
             "links": entry["links"] if entry is not None else fields.get("links") or [],
             "sources": fields.get("sources") or [],
             "expires_at": fields.get("expires_at"),
+            **provenance_fields_from_text(note),
         }
 
     def prefetch(self, query: str, *, session_id: str = "") -> str:

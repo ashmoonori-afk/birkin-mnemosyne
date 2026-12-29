@@ -19,6 +19,31 @@
   `MNEMOSYNE_PREFETCH_MAX_TOKENS`; omitted hits (or an over-budget top hit)
   append a visible recall-budget trailer to the valid JSON hits. Invalid
   constructor or environment values raise `ValueError`.
+- Evidence/provenance metadata contract for notes (zero model, read-only in this
+  phase). New stdlib module `birkin_mnemosyne.evidence` with `BASIS_VALUES`
+  (`stated`, `deduced`, `induced`, `observation`), deterministic minimum
+  evidence counts, `EvidenceError`, strict `validate_provenance`, tolerant
+  `read_provenance`, `format_provenance` and lazy package exports.
+  `proof_count` must match the evidence and is never trusted over it;
+  `quote_sha256` must be 64 lowercase hex characters and match the normalised
+  quote when both are present; induced notes need at least two evidence items
+  from at least two distinct `source` values; observation needs at least two
+  items; derived bases require `generated_by` and an ISO-8601 `generated_at`.
+  Source resolution and generation are deferred, with no model or new
+  dependency involved.
+- Read exposure of provenance. MCP `memory_search` hits, `memory_get_note`,
+  CLI `mnemosyne search` and `show`, and Hermes `birkin_memory_search`,
+  `birkin_memory_get_note` and legacy prefetch hits return `basis`, `evidence`,
+  `proof_count`, `generated_by`, `generated_at` and `provenance_valid`.
+  `memory_list` entries and `mnemosyne list` return the lightweight `basis`,
+  `proof_count` and `provenance_valid`. A note that declares no provenance adds
+  no fields to search hits, prefetch hits or list entries; reading that one note
+  spells out the defaults (`stated`, empty evidence, `provenance_valid: true`).
+  Malformed metadata returns `provenance_valid: false` and never breaks search,
+  list or get.
+  `write_note` and `memory_remember` are unchanged; handwritten provenance
+  blocks are preserved verbatim on append/replace. Ranking and access tracking
+  are unchanged.
 
 ### Unchanged
 
