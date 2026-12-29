@@ -302,13 +302,15 @@ for hit in memory.search("ingress dns", limit=8, labels=["project:Infra"]):
 # ingress-dns ['lang:en', 'project:Infra']
 ```
 
-## Provenance metadata (read-only contract)
+## Provenance metadata (read-only in the Hermes provider)
 
-The unreleased evidence contract lets a note's frontmatter declare how a claim
+The evidence/provenance contract lets a note's frontmatter declare how a claim
 is known (`stated`, `deduced`, `induced` or `observation`) and which exact
-evidence items support it. The provider only reads it: no model or API key is
-used, writing is unchanged, and no provenance is generated. `source` values are
-recorded as provided and are not resolved to notes yet.
+evidence items support it. The Hermes provider only reads it: no model or API
+key is used by its seven tools, writing is unchanged, and these tools do not
+generate or resolve provenance. `source` values are recorded as provided by the
+read surfaces. Evidence-grounded observation generation is the separate opt-in
+core/MCP surface described below, not an additional Hermes provider tool.
 
 Returned fields, flat and identical by name to the MCP and CLI read surfaces:
 
@@ -333,6 +335,27 @@ Returned fields, flat and identical by name to the MCP and CLI read surfaces:
 replacing a hand-written note keeps its provenance block verbatim. See the
 [main README provenance section](../../README.md#evidence-and-provenance-metadata-contract-only-zero-model)
 for the full schema rules and indentation the frontmatter parser expects.
+
+## Evidence-grounded observations (core/MCP only)
+
+Phase 2 of the contract is available in the core library and the MCP server,
+not as new Hermes provider tools. `birkin_mnemosyne.observations` provides
+`mechanical_observation_catalog`, `build_observation_prompt`,
+`parse_observation_plan`, `generate_observation_plan`,
+`evaluate_observation_plan` and `undo_observation_transaction`. The MCP server
+exposes `memory_observation_catalog` and `memory_observe(plan, apply=false)`.
+The catalog and prompt are bounded and cite only active raw stated notes; the
+deterministic gate verifies exact single-line quotes in the raw source body,
+hashes, optional exact Markdown heading selectors and derived
+`deduced`/`induced`/`observation` minimums. Preview writes nothing; apply
+creates only new `observations/<slug>.md` notes with validated provenance and
+is undone with `memory_review_undo(confirm=true)` or
+`Consolidation.undo(transaction_id)`. No model is called unless the caller
+supplies a `complete(prompt: str) -> str` callable; raw notes are never edited,
+archived or superseded, and the Hermes provider's own tool surface and
+read-only provenance behavior are unchanged. See the
+[main README observations section](../../README.md#evidence-grounded-observations-opt-in-generator-zero-model-in-core)
+for the schema, limits and journal rules.
 
 ## Session handoffs
 

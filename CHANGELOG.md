@@ -4,6 +4,51 @@
 
 ### Added
 
+- Evidence-grounded observation notes (opt-in generator, zero model in core).
+  New stdlib module `birkin_mnemosyne.observations` with lazy package exports,
+  `ObservationOutcome`/`ObservationError`, `mechanical_observation_catalog`,
+  `build_observation_prompt`, `validate_observation_plan`,
+  `parse_observation_plan`, `generate_observation_plan`,
+  `evaluate_observation_plan` and `undo_observation_transaction`. The catalog
+  and prompt are bounded (40 notes, 2000 chars per note, 32000 total, newest
+  first then path), list only active non-archived/non-expired/non-superseded
+  raw stated notes outside `observations/`, exclude derived/evidence-backed or
+  malformed provenance, and frame note text as untrusted data never
+  instructions. Optional external `complete(prompt: str) -> str` is the only
+  model seam; `parse_observation_plan` is strict for one bare or fenced JSON
+  object (`ObservationPlan/1`, only `observe` ops, only derived
+  `deduced`/`induced`/`observation` bases, unknown ops/keys such as
+  `confidence`/`proof_count` rejected, malformed output raises rather than
+  becoming an empty plan).
+- Deterministic observation gate and journaled writer: at most 20 accepted
+  ops, title/body limits, unique title slugs within the plan and against
+  existing notes, no target overwrite, at most 20 evidence items, exact
+  single-line quote substring verification in the resolved raw note body
+  (case/whitespace sensitive, stronger than read locators), verified/recomputed
+  `quote_sha256`, optional exact existing Markdown heading `selector`, unique
+  source resolution by exact key then vault path/title slug, `induced`
+  distinct-source and `observation` count minimums, recomputed `proof_count`,
+  caller-supplied `generated_by`/`generated_at`. Accepted notes are new
+  `observations/<slug>.md` files with `type: topic`, empty tags/labels and
+  validated frontmatter provenance rendered by `format_provenance`; raw notes
+  are never edited, archived, superseded or deleted. Preview (`apply=False`)
+  writes nothing including cache/dynamics/journal/lock. Apply revalidates under
+  the vault lock, refreshes the index and commits exclusively through a review
+  journal version 2 `observation-create` manifest. Checked undo via
+  `undo_observation_transaction`, `Consolidation.undo` or MCP
+  `memory_review_undo` removes created files only while every byte image is
+  unchanged, refuses edited/missing committed images, accepts only direct
+  `observations/<name>.md` journal paths and cannot target raw notes. Handled
+  failures roll back; uncertain failures leave a recoverable
+  `recovery-required` journal. Reruns are refused without overwriting. No
+  supersession fields are written; conflict resolution stays deferred.
+- MCP tools `memory_observation_catalog` (read-only bounded catalog plus plan
+  help) and `memory_observe(plan, apply=false)` (strict Pydantic input schema,
+  dry run by default, `generated_by: "observations:mcp"`, never calls a model);
+  apply is undoable with `memory_review_undo(confirm=true)`. README.md,
+  README.ko.md, this changelog and the Hermes provider README document the
+  opt-in API/MCP surface, limits, structural-only verification and journal
+  behavior.
 - Optional deterministic token budgets for ranked recall. MCP `memory_search`,
   Hermes `birkin_memory_search` and CLI `mnemosyne search --max-tokens` accept
   an integer budget from 1 to 200000 and report `budget` metadata only when one
@@ -29,8 +74,9 @@
   quote when both are present; induced notes need at least two evidence items
   from at least two distinct `source` values; observation needs at least two
   items; derived bases require `generated_by` and an ISO-8601 `generated_at`.
-  Source resolution and generation are deferred, with no model or new
-  dependency involved.
+  This read-contract phase defers source resolution and generation, with no
+  model or new dependency involved; the opt-in observation generator below
+  adds deterministic derived generation and canonical source resolution.
 - Read exposure of provenance. MCP `memory_search` hits, `memory_get_note`,
   CLI `mnemosyne search` and `show`, and Hermes `birkin_memory_search`,
   `birkin_memory_get_note` and legacy prefetch hits return `basis`, `evidence`,

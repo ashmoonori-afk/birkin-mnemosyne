@@ -11,6 +11,11 @@ Two things, both built from the Python standard library alone:
   clamps, and applies it under file-safety invariants enforced in code, so a
   weak or adversarial model cannot delete, mass-archive, escape, or archive a
   protected note.
+- **Evidence-grounded observations** (:mod:`birkin_mnemosyne.observations`):
+  an optional, opt-in phase 2 that deterministically gates and journals new
+  derived notes in the reserved ``observations/`` zone from exact quotes in
+  active raw stated notes. The core makes no model or network call; an
+  external ``complete(prompt: str) -> str`` callable is the only model seam.
 
 Quick start::
 
@@ -108,6 +113,20 @@ _EXPORTS = {
     "provenance_fields": "birkin_mnemosyne.evidence",
     "provenance_fields_from_text": "birkin_mnemosyne.evidence",
     "declared_provenance_fields": "birkin_mnemosyne.evidence",
+    "OBSERVATION_PLAN_VERSION": "birkin_mnemosyne.observations",
+    "OBSERVATION_ZONE": "birkin_mnemosyne.observations",
+    "MAX_OBSERVATION_OPS": "birkin_mnemosyne.observations",
+    "DERIVED_BASES": "birkin_mnemosyne.observations",
+    "ObservationError": "birkin_mnemosyne.observations",
+    "ObservationOutcome": "birkin_mnemosyne.observations",
+    "mechanical_observation_catalog": "birkin_mnemosyne.observations",
+    "build_observation_prompt": "birkin_mnemosyne.observations",
+    "validate_observation_plan": "birkin_mnemosyne.observations",
+    "parse_observation_plan": "birkin_mnemosyne.observations",
+    "generate_observation_plan": "birkin_mnemosyne.observations",
+    "evaluate_observation_plan": "birkin_mnemosyne.observations",
+    "undo_observation_transaction": "birkin_mnemosyne.observations",
+    "compose_observation_note": "birkin_mnemosyne.memory",
     "MemoryStore": "birkin_mnemosyne.store",
     "FileStore": "birkin_mnemosyne.store",
     "SqliteStore": "birkin_mnemosyne.store",

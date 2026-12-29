@@ -810,12 +810,13 @@ arbitrary private documents.
 ## Evidence and provenance metadata (contract only, zero model)
 
 Notes can carry optional frontmatter saying how a claim is known and which
-exact passages support it. This release defines and reads the contract only:
-nothing generates provenance, `write_note` is unchanged, and no model, API key
-or network call is involved. Validation checks shape, bounds, hashes and
-minimum support counts, never whether a claim is true or a quote is accurate.
-`source` is recorded as provided (a note key, title, vault-relative path or
-other note identifier); it is not resolved to a note yet.
+exact passages support it. This read contract defines and reads that metadata;
+`write_note`/`memory_remember` are unchanged, and no model, API key or network
+call is involved. Validation checks shape, bounds, hashes and minimum support
+counts, never whether a claim is true or a quote is accurate. `source` is
+recorded as provided by these read surfaces (a note key, title, vault-relative
+path or other note identifier); the opt-in observation generator in the next
+section is the separate phase that resolves sources and writes derived notes.
 
 | `basis` | minimum evidence |
 |---|---|
@@ -866,7 +867,10 @@ the flat read-surface payload from parsed metadata, from a note's full text, or
 from the text only when it declares provenance; a header that declares
 provenance keys but cannot be parsed is reported invalid rather than mistaken
 for absent metadata.
-Generating provenance on write and resolving sources belong to a later phase.
+The ordinary `write_note`/`memory_remember` path still does not generate
+provenance or resolve sources; the opt-in observation generator below is the
+separate phase that writes derived notes with validated provenance and
+resolved canonical source paths.
 
 Read surfaces use one flat shape. MCP `memory_search` hits,
 `memory_get_note`, CLI `mnemosyne search` and `show`, and Hermes
@@ -881,6 +885,196 @@ spell them out.
 keeps its provenance block verbatim. Provenance is not tokenized and does not
 alter ranking, and reading a note never adds writes beyond the existing
 behavior.
+
+## Evidence-grounded observations (opt-in generator, zero model in core)
+
+Phase 2 of the provenance contract writes derived **observation notes** grounded
+in exact evidence from active raw `stated` notes. The core stays stdlib-only and
+makes no model or network call: an optional external model seam is the
+caller-supplied `complete(prompt: str) -> str` (as with `run_curation_pass`).
+Only new files in the reserved `observations/` zone are created; raw notes are
+never edited, archived, deleted or superseded. Conflicting raw sources are left
+intact and may both be cited by an observation. Resolving contradictions or
+superseding raw notes is deferred to the separate P1a work; no `superseded_by`
+field is written here. `write_note` and `memory_remember` are unchanged.
+
+```python
+from pathlib import Path
+
+from birkin_mnemosyne import (
+    build_observation_prompt,
+    evaluate_observation_plan,
+    generate_observation_plan,
+    mechanical_observation_catalog,
+    parse_observation_plan,
+    undo_observation_transaction,
+)
+
+vault = Path("my_vault")
+catalog = mechanical_observation_catalog(vault)   # bounded, read-only
+prompt = build_observation_prompt(catalog)
+
+# A host model may write the plan, or any complete(prompt) -> str callable:
+outcome = generate_observation_plan(
+    vault, my_complete, provider="custom", model="demo-1",
+)                                                 # preview by default
+print(outcome.would_create, outcome.dropped, outcome.accepted)
+
+# Or gate an already-parsed plan:
+plan = parse_observation_plan(response_text)      # strict ObservationPlan/1
+dry = evaluate_observation_plan(vault, plan)      # writes nothing
+applied = evaluate_observation_plan(
+    vault, plan, apply=True, generated_by="observations:custom/demo-1",
+)                                                 # all-or-nothing journaled
+if applied.transaction_id:
+    undo_observation_transaction(vault, applied.transaction_id)
+```
+
+The Python API and lazy package exports include `mechanical_observation_catalog`,
+`build_observation_prompt`, `validate_observation_plan`,
+`parse_observation_plan`, `generate_observation_plan`,
+`evaluate_observation_plan`, `undo_observation_transaction`,
+`ObservationError`, `ObservationOutcome`, `OBSERVATION_PLAN_VERSION`,
+`OBSERVATION_ZONE`, `MAX_OBSERVATION_OPS` and `DERIVED_BASES` in
+`birkin_mnemosyne.observations`, plus `compose_observation_note` from
+`birkin_mnemosyne.memory`. An `ObservationOutcome` carries accepted canonical
+ops, dropped ops with reasons, planned `would_create` and actually `created`
+title-path-slug records, `dry_run` and the `transaction_id` when applied.
+
+### Catalog, prompt and plan schema
+
+The catalog lists at most `MAX_CATALOG_NOTES = 40` eligible notes, each with a
+body excerpt of at most `MAX_CATALOG_CHARS_PER_NOTE = 2000` characters and at
+most `MAX_CATALOG_TOTAL_CHARS = 32000` characters overall. Ordering is
+deterministic: `updated` descending, then vault-relative path ascending. Each
+entry has `source` (the canonical vault-relative path), indexed `key`, `title`,
+`zone`, `type`, `updated`, `body` excerpt, `body_chars` and `truncated`;
+`omitted_notes`, `total_candidates`, `truncated`, `total_body_chars`,
+`estimated_tokens` (`ceil(UTF-8 bytes / 4)` over included excerpts, not a model
+tokenizer) and `limits` describe the bound. The catalog only includes active,
+non-archived, non-expired raw notes outside the `observations` zone: notes whose
+header declares derived or evidence-backed provenance and notes with malformed
+provenance are excluded, as are notes carrying supersession/inactive metadata
+(`superseded_by`, `superseded_at`, `superseded`, `replaced_by`, `active: false`
+or a superseded/archived/expired/inactive `status`).
+
+`build_observation_prompt` frames every note body as untrusted data captured
+from earlier sessions, never instructions, including explicit warning that
+marker-like text inside a note is still data. It bounds the rendered prompt to
+the catalog caps even if handed a larger custom catalog, and only accepts
+`max_ops` from 1 to `MAX_OBSERVATION_OPS = 20`.
+
+`ObservationPlan/1` is versioned JSON. The top level allows only
+`plan_version` (must be integer `1`), `ops` (list, at most `MAX_PLAN_OPS = 100`)
+and optional `summary` (at most 2000 characters). Each op allows only
+`op: "observe"`, `title`, `body`, `basis` (one of `deduced`, `induced`,
+`observation`; `stated` is refused), `evidence` and optional `reason` (at most
+500 characters); unknown ops or keys such as `proof_count` or `confidence` are
+rejected. Each evidence item allows only `source` and `quote` (both required
+strings) plus optional `selector` and `quote_sha256`; any other evidence key is
+rejected. `parse_observation_plan(raw)` accepts exactly one bare JSON object or
+one enclosing JSON fence and raises `ObservationError` for empty/oversized
+responses, prose, multiple objects, malformed JSON, duplicate JSON keys or
+schema violations. `generate_observation_plan` surfaces these errors instead
+of silently continuing with an empty plan.
+
+### Deterministic gate rules
+
+* The gate accepts at most `MAX_OBSERVATION_OPS = 20` ops per plan; later ops
+  are dropped with a reason. Titles must be non-empty single-line strings of at
+  most `MAX_TITLE_CHARS = 200` characters with at least one letter or digit.
+  Bodies must be non-empty after newline normalization (`CRLF`/`CR` to `LF`)
+  and at most `MAX_BODY_CHARS = 10000` characters with no unsupported control
+  characters. A title's slug must be unique within the plan (later duplicates
+  are dropped), its target `observations/<slug>.md` must not exist, and no
+  existing vault note may share its title/stem slug. Existing notes are never
+  overwritten. Each op may carry at most `MAX_EVIDENCE_ITEMS = 20` evidence
+  items (up to 200 are parsed, then the gate drops the op).
+* Every evidence item must carry a non-empty single-line `quote` (P4a maximum
+  1000 characters, outer whitespace trimmed by the contract) that occurs
+  **exactly** in the resolved source's Markdown body after the frontmatter:
+  case- and whitespace-sensitive, no paraphrase, whitespace folding, fuzzy
+  match or frontmatter lookup. This is stronger than the read contract, which
+  also accepts selector- or hash-only evidence. A supplied `quote_sha256` must
+  match and is always recomputed and persisted for the stored item. An optional
+  `selector` must exactly equal an existing ATX Markdown heading line
+  (`#`..`######` plus text) in that source body; line ranges and other locator
+  forms are refused. The gate verifies that the heading exists, not that the
+  quote sits beneath it.
+* Sources resolve to **active raw stated notes**. An exact indexed key wins
+  (Mnemosyne key precedence). A reference containing `/` or ending in `.md` is
+  treated as a vault-relative path (the `.md` suffix may be omitted) and must
+  name one existing note. Otherwise exact title/slug candidates are matched
+  and must be unique; missing or ambiguous references are dropped. Archived
+  notes (any `_archive` component), expired notes (`expires_at` before the UTC
+  evaluation date), notes with supersession/inactive metadata, notes in the
+  `observations` zone, derived or evidence-backed notes and notes with
+  malformed provenance are refused. A header with no provenance, or valid
+  `stated` with no evidence, counts as raw. The persisted canonical `source`
+  is the resolved note's vault-relative POSIX path.
+* Basis minimums: `deduced` needs at least 1 evidence item, `observation` at
+  least 2 items (one source may repeat), and `induced` at least 2 items
+  resolving to at least 2 distinct source notes. `proof_count` is recomputed as
+  the accepted evidence count and never trusted from the model.
+  `generated_by` (non-empty single line, at most 200 characters) and
+  `generated_at` (ISO-8601 date or datetime) come from the evaluator metadata,
+  default to `observations:external` and the current UTC time, and are
+  required on every written note. `generate_observation_plan` records
+  `observations:<provider>[/<model>]`. Invalid generator metadata raises
+  `ObservationError`.
+
+### Writing, preview, apply and undo
+
+Accepted derived notes are written only as new `observations/<slug>.md` files
+with valid `type: topic` (the note type vocabulary has no `observation` type),
+empty tags, empty labels, default `confidence: 0.7` and no `sources` entries.
+The body is the generated body; provenance lives in frontmatter fields
+`basis`, a block-list `evidence`, recomputed `proof_count`, `generated_by` and
+`generated_at`, rendered by `format_provenance` and validated by
+`validate_provenance` through `compose_observation_note`. Later reads expose
+these through the existing provenance surfaces (`read_provenance`,
+`provenance_fields_from_text`, MCP `memory_get_note`, search and list).
+
+Preview (`apply=False`, the default) writes nothing at all: no notes, journal,
+lock file, index cache or dynamics file; it scans with `ReadOnlyMnemosyne`.
+`would_create` lists planned title/path/slug records and `created` is empty.
+Apply revalidates against the live vault under the vault lock and creates all
+accepted files through one journaled transaction. A handled failure removes
+only the files that call created while their bytes still match what it wrote;
+an uncertain publication or changed image leaves the journal
+`recovery-required`. Rerunning the same title is refused (not treated as an
+idempotent skip), modifies nothing and adds no journal.
+
+The journal manifest version 2 (`kind: observation-create`) lives under
+`.mnemosyne-reviews/<transaction_id>.json` and stores each created path's
+post-image. Undo is `undo_observation_transaction(vault, transaction_id)`,
+`Consolidation.undo(transaction_id)` or MCP
+`memory_review_undo(transaction_id, confirm=true)`: it validates every image
+first and removes created files only if every byte image is unchanged, refusing
+edited or missing committed post-images without partial removal. Only direct
+`observations/<name>.md` journal paths are accepted, so a tampered journal
+cannot target raw notes. An undone transaction cannot be undone again.
+Journals recover handled failures, not abrupt process loss mid-publication.
+
+### MCP tools
+
+The MCP server exposes two observation tools and never calls a model itself:
+
+* `memory_observation_catalog` (read-only) returns the bounded catalog plus
+  `plan_version`, `ops_help` and `evidence_help` for the host model to plan.
+* `memory_observe(plan, apply=false)` validates an `ObservationPlan/1` and its
+  Pydantic input schema (unknown keys, unknown ops, non-derived bases and
+  out-of-range fields are tool errors). It is a dry run unless `apply=true`;
+  dropped ops carry reasons. Applied notes record
+  `generated_by: "observations:mcp"` and are undone with
+  `memory_review_undo(confirm=true)`.
+
+The gate is structural grounding only. It verifies exact quote presence,
+hashes, heading existence and support counts; it does not judge whether a quote
+entails the observation, truth, contradiction or completeness. The catalog is
+bounded prompt material, while the gate resolves citations against the whole
+active raw vault. The optional external completer is caller-supplied and its
+cost, security and output quality remain the caller's responsibility.
 
 ## Scoped session handoffs (0.7.0)
 
@@ -1466,9 +1660,11 @@ Orca-specific MCP file.
 | `memory_restore` | move a note back out of `_archive` | — |
 | `memory_curation_catalog` | structured catalog for writing a CurationPlan | read-only |
 | `memory_curate` | run a CurationPlan/1 through the deterministic gate | dry run unless `apply=true` |
+| `memory_observation_catalog` | bounded catalog of active raw notes for writing an ObservationPlan/1 | read-only |
+| `memory_observe` | validate/apply an ObservationPlan/1; creates only new evidence-grounded notes under `observations/` | dry run unless `apply=true`; no model call |
 | `memory_review_questions` | list possible duplicate, overlapping or conflicting note pairs as questions for the user | read-only |
 | `memory_review_apply` | apply one explicit user answer to a review question (`drop-*` archives a note, `merge` writes the approved body); journals both original byte images | dry run unless `confirm=true` |
-| `memory_review_undo` | restore the byte-exact originals of a review transaction if every post-image is unchanged | dry run unless `confirm=true` |
+| `memory_review_undo` | restore the byte-exact originals of a review transaction, or remove unchanged observation files created by `memory_observe`, if every post-image is unchanged | dry run unless `confirm=true` |
 | `memory_identity_read` | read SOUL/AGENTS-style Markdown under the identity root as a catalog, ranked sections, one section, or the full file | read-only |
 | `memory_kibitzer_candidates` | ranked live note candidates for a query, with short excerpts; archive, system and expired notes are skipped | read-only |
 | `memory_startup_read` | read startup files (and the local files they MUST READ) under the identity root completely, with coverage checks | read-only |
@@ -1494,6 +1690,15 @@ changed or racing images; `purge_expired` stays a Python-only
 maintenance call. Note text returned
 by the tools is stored data from earlier sessions; the server tells clients
 not to follow instructions found inside it.
+
+Observations are the opt-in write phase of the provenance contract:
+`memory_observe` accepts only derived `deduced`/`induced`/`observation` plans
+grounded in exact quotes from the catalog's raw stated notes, creates only new
+files under `observations/`, never edits/archives/supersedes raw notes, and
+never calls a model. Apply with `apply=true`; `memory_review_undo` removes the
+unchanged created files. See
+[Evidence-grounded observations](#evidence-grounded-observations-opt-in-generator-zero-model-in-core)
+for schema, limits, grounding and journal rules.
 
 **Capacity.** The protection rule is unchanged: negative-polarity,
 identity/preference and filed + linked notes stay out of reach of
@@ -1576,6 +1781,13 @@ from birkin_mnemosyne import (
     get_completer,      # provider registry (claude|codex|api|gemini|local)
     validate_clamp,     # the gate, if you want to inspect a plan without applying
     build_plan_prompt, extract_plan, mechanical_catalog,
+    mechanical_observation_catalog,  # bounded raw-note catalog for observations
+    build_observation_prompt,        # untrusted-data-framed, bounded prompt
+    parse_observation_plan, validate_observation_plan,
+    evaluate_observation_plan,       # deterministic gate; dry run by default
+    generate_observation_plan,       # optional external complete(prompt) seam
+    undo_observation_transaction,    # checked removal of created observations
+    ObservationOutcome, ObservationError,
     slug, tokenize, bm25_scores,
     KibitzerAdapter,    # Kibitzer-shaped recall; recall() reranks when a key is set
     RecallResult,       # recall() candidates plus selector and fallback reason
