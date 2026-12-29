@@ -39,17 +39,17 @@ def split_frontmatter(text: str) -> tuple[str, str]:
 def parse(text: str, *, strict: bool = False) -> tuple[dict[str, Any], str]:
     """Parse a full SKILL.md string into (meta, body).
 
-    A header that mixes a list and keys at one level has no reading: it gives
-    no metadata, or a ValueError when ``strict`` (before a rewrite)."""
+    A header that mixes a list and keys at one level, or is indented past the
+    recursion limit, has no reading: it gives no metadata, or a ValueError when ``strict`` (before a rewrite)."""
     fm, body = split_frontmatter(text)
     if not fm:
         return {}, body
     try:
         meta = _parse_block(fm.splitlines(), 0, 0)[0] or {}
-    except (AttributeError, TypeError) as exc:
+    except (AttributeError, TypeError, RecursionError) as exc:
         if strict:
-            raise ValueError("the note's header mixes a list and keys; "
-                             "repair it by hand first") from exc
+            raise ValueError("the note's header mixes a list and keys or is "
+                             "nested too deeply; repair it by hand first") from exc
         meta = {}
     if not isinstance(meta, dict):
         meta = {}
@@ -95,6 +95,7 @@ _UNESCAPE_RE = re.compile(r'\\([\\"])')
 _QUOTED_RE = re.compile(r'"(?:[^"\\]|\\.)*"')
 _INT_RE = re.compile(r"-?(?:0|[1-9]\d*)")
 _FLOAT_RE = re.compile(r"-?(?:0|[1-9]\d*)\.\d+")
+_MAX_LIST_DEPTH = 32   # deeper than any real header; the rest stays text
 
 
 def _without_comment(s: str) -> str:
@@ -116,13 +117,13 @@ def _without_comment(s: str) -> str:
     return s
 
 
-def _parse_value(s: str) -> Any:
+def _parse_value(s: str, depth: int = 0) -> Any:
     s = s.strip()
     if len(s) >= 2 and s[0] in "\"'" and s[-1] == s[0]:
         if s[0] == '"':   # only \\ and \" are escapes; old data has neither
             return _UNESCAPE_RE.sub(r"\1", s[1:-1])
         return s[1:-1]
-    if s.startswith("[") and s.endswith("]"):
+    if depth < _MAX_LIST_DEPTH and s.startswith("[") and s.endswith("]"):
         inner = s[1:-1].strip()
         if not inner:
             return []
@@ -132,9 +133,9 @@ def _parse_value(s: str) -> Any:
             # predates quoting (e.g. ["D:\dir\", "x"]): split on commas and
             # keep the inner text raw, exactly as before.
             return [x[1:-1] if len(x) >= 2 and x[0] == x[-1] == '"'
-                    else _parse_value(x)
+                    else _parse_value(x, depth + 1)
                     for x in _split_commas(inner, quotes=False)]
-        return [_parse_value(x) for x in items]
+        return [_parse_value(x, depth + 1) for x in items]
     low = s.lower()
     if low in ("true", "false"):
         return low == "true"
@@ -142,7 +143,10 @@ def _parse_value(s: str) -> Any:
         return None
     # Strict numerics only: never nan/inf/exponent forms or leading-zero ids.
     if _INT_RE.fullmatch(s):
-        return int(s)
+        try:
+            return int(s)
+        except ValueError:   # more digits than int() reads
+            return s
     if _FLOAT_RE.fullmatch(s):
         return float(s)
     return s

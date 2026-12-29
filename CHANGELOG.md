@@ -72,6 +72,12 @@ provider, the vault CLI commands, INDEX, handoffs and semantic retrieval
 remain vault-only and are not wired to SQLite yet; SQLite writes beyond
 migration remain library-only through `SqliteStore`.
 
+### Fixed
+
+- One damaged note header no longer stops every search of the vault. A number
+  with more digits than Python reads, or lists nested more than 32 deep, stay
+  text; a header indented past the recursion limit gives no metadata.
+
 ### Unchanged
 
 - Complete startup bundles, resident/topic INDEX views, INDEX registration
