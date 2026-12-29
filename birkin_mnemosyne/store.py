@@ -410,7 +410,7 @@ CREATE TABLE IF NOT EXISTS outbox (
 _USE_FIELDS = ("strength", "stability", "access_count", "last_access")
 _ENTRY_COLUMNS = ("id, key, rel, title, zone, type, tags, labels, links, "
                   "created, updated, confidence, polarity, expires_at, "
-                  "summary, doclen, changed_ms, length(doc)")
+                  "summary, doclen, changed_ms, length(doc), doc")
 _CONTENDED = frozenset(
     code for name in ("EAGAIN", "EWOULDBLOCK", "EACCES", "EDEADLK", "EDEADLOCK")
     if (code := getattr(errno, name, None)) is not None)
@@ -610,16 +610,22 @@ class SqliteStore:
         with self._txn() as db:
             for (mid, key, rel, title, zone, kind, tags, labels, links,
                  created, updated, confidence, polarity, expires_at, summary,
-                 doclen, changed_ms, size) in db.execute(
+                 doclen, changed_ms, size, doc) in db.execute(
                     f"SELECT {_ENTRY_COLUMNS} FROM memories ORDER BY id"):
                 terms: dict[str, int] = {}
                 by_id[mid] = terms
+                raw_doc = bytes(doc)
+                text = scoring_text(raw_doc)
+                meta, _ = frontmatter.parse(text)
                 notes[key] = {
                     "title": title, "rel": rel, "zone": zone, "type": kind,
                     "tags": json.loads(tags), "labels": json.loads(labels),
                     "links": json.loads(links), "created": created,
                     "updated": updated, "confidence": confidence,
                     "polarity": polarity, "expires_at": expires_at,
+                    "auto_links": _engine.auto_link_targets(text),
+                    "superseded_by": (str(meta["superseded_by"])
+                                      if meta.get("superseded_by") else None),
                     "summary": summary, "mtime": changed_ms / 1000.0,
                     "size": size, "doclen": doclen, "terms": terms}
             for mid, term, tf in db.execute(

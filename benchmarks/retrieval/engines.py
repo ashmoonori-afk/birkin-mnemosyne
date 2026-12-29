@@ -36,6 +36,15 @@ class BM25Engine:
         return [h["slug"] for h in self.dex.search(query, limit=k)]
 
 
+class GraphEngine(BM25Engine):
+    """The core ranking plus the opt-in deterministic wiki-link graph arm."""
+
+    name = "bm25-graph"
+
+    def search(self, query: str, k: int) -> list[str]:
+        return [h["slug"] for h in self.dex.search(query, limit=k, graph=True)]
+
+
 class ExpandedEngine(BM25Engine):
     """The core ranking plus search-time query expansions, replayed from
     ``expansions_<writer>.json``: what a model that saw only the query text
@@ -103,7 +112,8 @@ class SemanticEngine:
         return [s for s, _ in self.index.search(query, k)]
 
 
-ENGINES: dict[str, type] = {"bm25": BM25Engine, "hybrid": HybridEngine,
+ENGINES: dict[str, type] = {"bm25": BM25Engine, "bm25-graph": GraphEngine,
+                            "hybrid": HybridEngine,
                             "semantic": SemanticEngine,
                             "expanded-claude": ExpandedClaudeEngine,
                             "expanded-gpt": ExpandedGptEngine}

@@ -70,6 +70,10 @@ def add_notes_parsers(
         "--max-tokens", dest="max_tokens", type=int, default=None,
         help="optional estimated-token budget for returned hits, "
         f"1-{MAX_RECALL_TOKENS} (default: unlimited)")
+    _ = search.add_argument(
+        "--graph", action="store_true", default=False,
+        help="opt into deterministic wiki-link graph expansion from the top "
+        "lexical seeds (off by default; hits add a retrieval explanation)")
     listed = commands.add_parser(
         "list", help="list notes newest first as JSON", allow_abbrev=False,
     )
@@ -186,13 +190,13 @@ def _search(dex: Mnemosyne, args: argparse.Namespace,
         terms += list(expansion_weights(expansions, terms))
     results: list[dict[str, Any]] = []
     for hit in dex.search(args.query, limit=limit, zone=zone, labels=args.labels,
-                          expansions=expansions or None):
+                          expansions=expansions or None, graph=args.graph):
         text = ""
         try:
             _, body, text = _read(dex, hit)
         except OSError:
             body = hit["summary"]
-        results.append({
+        result = {
             "slug": hit["slug"], "title": hit["title"],
             "zone": hit["zone"] or "inbox", "type": hit["type"],
             "polarity": hit["polarity"], "updated": hit["updated"],
@@ -200,7 +204,10 @@ def _search(dex: Mnemosyne, args: argparse.Namespace,
             "snippet": _snippet(body, terms),
             "related": [slug(title) for title in hit["links"][:3]],
             **declared_provenance_fields(text),
-        })
+        }
+        if "retrieval" in hit:
+            result["retrieval"] = hit["retrieval"]
+        results.append(result)
     if max_tokens is not None:
         packed = pack_items(results, max_tokens=max_tokens,
                             cost=canonical_json_tokens)

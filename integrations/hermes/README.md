@@ -71,6 +71,9 @@ primary agent context.
   Optional `max_tokens` (strict integer 1-200000 or `null`) budgets
   only the returned hits and adds `budget` metadata only when set; see
   [Optional recall budget](#optional-recall-budget).
+  Optional `graph=true` (strict boolean, default `false`) adds deterministic
+  wiki-link expansion from the top lexical seeds; hits then add a `retrieval`
+  explanation. See [Optional wiki-link graph expansion](#optional-wiki-link-graph-expansion).
 - `birkin_memory_get_note`: read the full body of a selected `title` and its
   current `version`, zone, type, polarity, labels, dates, tags, links, sources
   and expiry, plus `basis`, `evidence`, `proof_count`, `generated_by`,
@@ -246,6 +249,46 @@ INDEX and handoff reads keep their existing completeness checks and warnings;
 none is silently truncated. Rely on the host spill settings above for
 oversized complete bundles, or call `birkin_memory_search` with `max_tokens`
 for a bounded ranked view.
+
+### Optional wiki-link graph expansion
+
+`birkin_memory_search` accepts `graph` as a strict boolean (default `false`):
+only `true` opts into the deterministic graph arm, while strings, numbers,
+arrays, objects and `null` return `success: false` with a `graph` error before
+any lookup. The JSON schema keeps `additionalProperties: false`. With the
+field omitted or `false`, hits and ranking are exactly as before. With
+`graph=true`, hits additionally carry:
+
+```json
+{
+  "retrieval": {
+    "lexical_rank": 1,
+    "graph_rank": null,
+    "graph_score": null,
+    "graph_hops": null,
+    "graph_from": null
+  }
+}
+```
+
+Graph-only neighbours have `lexical_rank: null` and a positive `graph_rank`,
+`graph_score`, `graph_hops` (1 or 2) and `graph_from` naming the lexical seed.
+The top `GRAPH_SEED_LIMIT=8` lexical candidates seed the traversal; outgoing
+and incoming `[[wikilinks]]` of active, visible and label-eligible notes are
+followed for at most `GRAPH_DEPTH=2` hops. Manual and legacy links weigh 1.0;
+dense curation links written from now on carry `<!-- birkin:auto-link -->`
+and weigh 0.25; legacy dense links without the marker are indistinguishable
+from handwritten links and keep the normal weight. Fan-out, frontier and
+candidate caps (32, 64 and 64), hop decay 0.5 and deterministic tie-breaks
+keep the expansion bounded. The graph ranking is fused by reciprocal-rank
+fusion at `GRAPH_WEIGHT=0.5` beside lexical 1.0 and the optional semantic
+vote; full lexical matches keep their pin and order ahead of graph-only
+neighbours. `zone`, `include_archive`, expiry, `labels` and declared
+`superseded_by` filters are honored. Recall budgets pack the complete hit, so
+`retrieval` counts toward `max_tokens` when both options are on.
+
+This is an opt-in structural expansion and not a semantic entity graph; no
+model, embedding, network, or vendor recall number is involved.
 
 Ask Hermes to remember a synthetic fact, then recall it in a new session.
 Unmatched searches return no results. Invalid arguments return an error without

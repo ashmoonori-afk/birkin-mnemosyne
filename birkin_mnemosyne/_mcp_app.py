@@ -64,6 +64,8 @@ Long-term memory: a vault of Markdown notes ranked by BM25 plus usage decay.
 - Search matches words, not meaning. When the note may be worded differently
   from the question, also pass synonyms / keywords / related / note_line to
   memory_search; the query's own words still rank highest.
+  Optional graph=true follows wiki-links one or two hops from matching notes;
+  it is off by default and reports retrieval explanations only when on.
 - Store durable facts with memory_remember (mode="create"; use "append" to add
   to a note, "replace" only with the expected_version from memory_get_note).
 - memory_forget archives (never deletes) and is a dry run unless confirm=true.
@@ -306,6 +308,11 @@ def create_server(vault: Path, *, evidence_required: bool = False,
             description="optional estimated-token budget for returned hits "
             "(ceil(UTF-8 bytes / 4) of each complete hit's canonical JSON, "
             "metadata included); omitted = unlimited")] = None,
+        graph: Annotated[bool, Field(
+            strict=True,
+            description="opt into deterministic wiki-link graph expansion "
+            "from the top lexical seeds (1-2 hops, active visible notes, "
+            "manual links weigh more than auto dense links); omitted = off")] = False,
     ) -> dict[str, Any]:
         """Search memory notes (BM25 + usage decay + zone priority).
 
@@ -333,6 +340,8 @@ def create_server(vault: Path, *, evidence_required: bool = False,
 
         Returns ranked hits with a snippet around the matched terms. Searching
         does not count as using a note; memory_get_note does."""
+        if type(graph) is not bool:
+            raise ToolError("graph must be a boolean")
         try:
             wanted = normalize_labels(labels) if labels is not None else None
         except LabelError as exc:
@@ -346,13 +355,13 @@ def create_server(vault: Path, *, evidence_required: bool = False,
         for h in dex.search(query, limit=limit, zone=_zone_name(zone),
                             include_archive=include_archive,
                             expansions=expansions or None,
-                            labels=wanted):
+                            labels=wanted, graph=graph):
             text = ""
             try:
                 _, body, text = _read(h)
             except OSError:
                 body = h["summary"]
-            results.append({
+            result = {
                 "slug": h["slug"], "title": h["title"],
                 "zone": h["zone"] or "inbox", "type": h["type"],
                 "polarity": h["polarity"], "updated": h["updated"],
@@ -360,7 +369,10 @@ def create_server(vault: Path, *, evidence_required: bool = False,
                 "snippet": _snippet(body, terms),
                 "related": [slug(t) for t in h["links"][:3]],
                 **declared_provenance_fields(text),
-            })
+            }
+            if "retrieval" in h:
+                result["retrieval"] = h["retrieval"]
+            results.append(result)
         if max_tokens is not None:
             try:
                 packed = pack_items(results, max_tokens=max_tokens,

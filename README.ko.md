@@ -95,6 +95,7 @@ mnemosyne --vault ~/mnemosyne show release-checklist
 INDEX에 고아 문서·대상 없는 라우트·무결성 오류가 있거나 용량 예산을 넘으면
 종료 코드 1을 반환합니다. 검색 플래그는 검색 시점에 쿼리 확장에서 설명하는
 선택적 확장과 같습니다.
+`--graph`는 아래의 위키링크 그래프 확장 절에서 설명하는 구조적 확장을 켭니다.
 
 외부 Markdown 파일의 확장자는 대소문자를 구분하지 않습니다(`.md`, `.MD`, `.Md`).
 가져오기의 `.txt`, `.json`도 동일하며 원래 파일명과 원문 바이트를 보존합니다.
@@ -200,6 +201,64 @@ mem.search(
 패러프레이즈 MRR을 0.204에서 0.981과 0.952로 올렸습니다. 질문과 확장 모두
 모델이 작성했으므로 상한선으로 읽어 주세요:
 [검색 시점 쿼리 확장](https://github.com/ashmoonori-afk/birkin-mnemosyne/blob/main/benchmarks/retrieval/RESULTS.md#latest-main-replay-2026-10-11).
+
+### 위키링크 그래프 확장(선택)
+
+검색은 선택적으로 볼트 자체의 `[[wikilinks]]`를 세 번째 결정적 구조 검색
+갈래로 따라갈 수 있습니다. 기본값은 꺼져 있으며 `graph=True`
+(또는 `graph: true` / `--graph`)가 없으면 검색은 이전과 정확히 같은
+페이로드, 점수, 순서를 반환합니다. 의미 기반 개체 그래프가 아닙니다: 모델,
+임베딩, 네트워크를 쓰지 않고 인덱스에서 그래프를 읽기만 하며 노트나 저장된
+링크를 절대 쓰지 않습니다.
+
+```python
+for hit in mem.search("quokka habitat", graph=True):
+    print(hit["title"], hit.get("retrieval"))
+```
+
+순위 방식(상수는
+[`graph_retrieval.py`](https://github.com/ashmoonori-afk/birkin-mnemosyne/blob/main/birkin_mnemosyne/graph_retrieval.py)에
+있습니다):
+
+- 씨앗은 어휘 상위 `GRAPH_SEED_LIMIT=8`개 후보입니다. 어휘 씨앗이 없으면
+  그래프 결과를 지어내지 않습니다. 활성 노트의 바깥 링크와 안쪽 링크를
+  최대 `GRAPH_DEPTH=2`홉까지 따라가며, 두 번째 홉부터 경로 점수에
+  `GRAPH_HOP_DECAY=0.5`를 곱합니다. 같은 노트에 닿는 여러 씨앗 경로의 점수는
+  누적됩니다.
+- 직접 쓴 `[[links]]`, `write_note(links=...)`, `add_link`, 명시적 큐레이션
+  `link` 작업 같은 수동 링크와 기존 링크는 `GRAPH_MANUAL_WEIGHT=1.0`입니다.
+  앞으로 큐레이션이 만드는 밀집 영역 링크는 HTML 주석 표시
+  `<!-- birkin:auto-link -->`를 달고 `GRAPH_AUTO_WEIGHT=0.25`가 됩니다.
+  표시가 생기기 전에 쓰인 기존 밀집 링크는 손으로 쓴 링크와 구별할 수 없으므로
+  일반 1.0 가중치를 유지하며, 분류하려고 기존 파일을 다시 쓰지 않습니다.
+- 확장은 제한됩니다: 노드당 가장 강한 이웃 최대 `GRAPH_MAX_FANOUT=32`개,
+  프런티어 노드 최대 `GRAPH_MAX_FRONTIER=64`개, 반환 후보 최대
+  `GRAPH_MAX_CANDIDATES=64`개이며 동점 규칙은 결정적입니다. 순환도 끝납니다.
+- 그래프 순위는 상호 순위 융합(RRF)으로 가중치 `GRAPH_WEIGHT=0.5`를 받습니다.
+  어휘 가중치 1.0보다 낮고 선택적 의미 갈래(`SEM_WEIGHT`) 옆에 붙는데,
+  그래프 전용 히트를 다시 정렬할 모델이 없기 때문입니다. 그래프에만 나오는
+  히트는 0이 아닌 양의 RRF 점수를 받습니다. 원래 질의 단위를 모두 가진 노트는
+  전체 일치 고정(full-cover pin)과 어휘 순서를 그래프 전용 이웃보다 앞에
+  유지합니다.
+- 그 검색에서 보이고 라벨 조건을 만족할 노트만 순회하거나 반환합니다.
+  `zone`, `include_archive`, 만료, `labels`, 선언된 `superseded_by`를 모두
+  지키며 그래프가 이를 우회하지 않습니다.
+
+`graph=True`일 때만 각 히트에 `retrieval` 객체가 추가되고 여기에
+`lexical_rank`, `graph_rank`, `graph_score`, `graph_hops`, `graph_from`이
+들어갑니다(해당 히트에 적용되지 않는 필드는 `null`). MCP에서는
+`memory_search`에 `"graph": true`를, Hermes에서는 `birkin_memory_search`에
+`graph=true`를 넘기며, CLI 플래그는 `mnemosyne search "query" --graph`입니다.
+옵션은 각 호스트 경계에서 엄격한 불리언입니다. 회상 토큰 예산은 완전한
+히트를 측정하므로 추가된 `retrieval` 메타데이터도 자동으로 셉니다.
+
+이 기능은 선택적 구조 확장이며 벤더 데이터에서 얻은 회상 개선 주장이 아닙니다.
+기본 검색 벤치마크 말뭉치에는 위키링크가 없으므로
+`benchmarks/retrieval/bench_graph.py --graph`는 그곳에서 `bm25`와
+`bm25-graph`에 같은 MRR/R@5를 보고합니다(차이 예상 없음).
+`tests/test_graph_retrieval.py`의 결정적 fixture는 `graph=True`일 때만
+그래프 전용 이웃을 찾고 `graph=False`일 때는 찾지 않으며 전체 일치 순서가
+보존됨을 보여 줍니다.
 
 ### 회상 토큰 예산(선택)
 
@@ -723,7 +782,10 @@ AND 필터이며 `null`이나 `[]`는 필터를 켜지 않습니다. 설치·활
 
 - `birkin_memory_search`는 MCP와 같은 선택적 쿼리 확장 필드 `synonyms`,
   `keywords`, `related`, `note_line`을 받고, 각 결과에 `slug`, `path`, `type`,
-  `polarity`, `created`, `updated`를 포함합니다.
+  `polarity`, `created`, `updated`를 포함합니다. 선택적 `graph=true`도 받아
+  결정적 위키링크 확장을 켭니다(기본값 꺼짐). 켜면 각 히트에 위의
+  [위키링크 그래프 확장](#위키링크-그래프-확장선택)에서 설명하는 `retrieval`
+  설명이 붙습니다.
 - `birkin_memory_get_note`는 현재 `version`, zone, type, polarity, labels, 날짜,
   tags, links, sources, 만료일도 반환합니다.
 - `birkin_memory_remember`는 `mode="append"` 또는 `mode="replace"`로 기존 노트를
@@ -1391,7 +1453,7 @@ MCP 파일을 추정하지 않고, 실제 작업 트리에서 실행하는 에�
 
 | 도구 | 하는 일 | 안전한 기본값 |
 |---|---|---|
-| `memory_search` | 스니펫이 있는 BM25 + 감쇠 + 영역 순위 결과. 선택 사항인 `synonyms` / `keywords` / `related` / `note_line`이 쿼리를 넓힘. `labels`(AND) 필터; 생략/`[]` = 필터 없음 | 읽기 전용 |
+| `memory_search` | 스니펫이 있는 BM25 + 감쇠 + 영역 순위 결과. 선택 사항인 `synonyms` / `keywords` / `related` / `note_line`이 쿼리를 넓힘. `labels`(AND) 필터; 생략/`[]` = 필터 없음. 선택적 `graph=true`는 어휘 씨앗에서 위키링크를 따라가고 `retrieval`을 붙임 | 읽기 전용 |
 | `memory_get_note` | `version`이 있는 전체 노트. 사용으로 집계됨 | - |
 | `memory_list` | 영역별 노트, 페이지네이션. `labels`(AND) 필터와 전체 자격 노트의 `label_counts` | 읽기 전용 |
 | `memory_remember` | 노트 쓰기: `mode="create"` / `"append"` / `"replace"`. `labels`는 None=유지/부재 시 추론, `[]`=제거 | `create`는 절대 덮어쓰지 않음. `replace`는 `expected_version` 필요 |
@@ -1514,7 +1576,7 @@ from birkin_mnemosyne import (
 ```
 
 주요 `Mnemosyne` 메서드: `refresh()`,
-`search(query, limit=8, zone=None, expansions=None, labels=None)`, `related(slug)`,
+`search(query, limit=8, zone=None, expansions=None, labels=None, graph=False)`, `related(slug)`,
 `record_access(slug)`, `stale()`, `rezone(slug, zone)`, `zone_priorities()`,
 `stats()`.
 

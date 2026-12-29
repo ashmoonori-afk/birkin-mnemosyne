@@ -313,14 +313,20 @@ class VaultMemory:
 
     def search(self, query: str, limit: int = 8,
                expansions: Mapping[str, Any] | None = None,
-               labels: Iterable[str] | None = None
+               labels: Iterable[str] | None = None,
+               graph: bool = False
                ) -> list[dict[str, Any]]:
         """Index-backed search (BM25 × dynamics × zone priority). Reads only
         the top ``limit`` note files for snippets — never the whole vault.
         ``expansions``: see :meth:`Mnemosyne.search`. ``labels`` (forwarded
         to the engine) restricts candidate notes to those carrying every
         requested label (AND) before any candidate cut; ``None``/empty
-        preserves scores and ordering."""
+        preserves scores and ordering. ``graph=True`` opts into deterministic
+        wiki-link expansion as in :meth:`Mnemosyne.search`; with it each hit
+        also carries the engine's ``retrieval`` explanation. The default
+        ``False`` keeps the payload and ordering unchanged."""
+        if type(graph) is not bool:
+            raise ValueError("graph must be a boolean")
         # Use the SAME tokenizer the index/BM25 use (Hangul bigrams included),
         # so the snippet locator finds the tokens that actually matched — a
         # plain whitespace split misses every Korean bigram hit.
@@ -329,7 +335,7 @@ class VaultMemory:
             terms += list(expansion_weights(expansions, terms))
         out: list[dict[str, Any]] = []
         for h in self.dex.search(query, limit=limit, expansions=expansions,
-                                 labels=labels):
+                                 labels=labels, graph=graph):
             body = h["summary"]
             text = ""
             try:
@@ -341,12 +347,15 @@ class VaultMemory:
                 pass
             # related capped at 3 (top-k link policy: beyond a note's closest
             # neighbors, extra links are injection dead weight)
-            out.append({"title": h["slug"],
-                        "snippet": _snippet(body, terms),
-                        "zone": h["zone"] or "inbox",
-                        "related": [_slug(t) for t in h["links"][:3]],
-                        "labels": h.get("labels", []),
-                        **declared_provenance_fields(text)})
+            hit = {"title": h["slug"],
+                   "snippet": _snippet(body, terms),
+                   "zone": h["zone"] or "inbox",
+                   "related": [_slug(t) for t in h["links"][:3]],
+                   "labels": h.get("labels", []),
+                   **declared_provenance_fields(text)}
+            if "retrieval" in h:
+                hit["retrieval"] = h["retrieval"]
+            out.append(hit)
         return out
 
     def neighbors(self, title: str) -> list[str]:
