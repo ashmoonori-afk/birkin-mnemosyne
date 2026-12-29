@@ -702,11 +702,12 @@ def test_mcp_search_exposes_temporal_and_filters_with_unchanged_default(tmp_path
                created="2026-09-30", updated="2026-09-30", zone="knowledge")
     schema = mcp_search_schema(vault)
     assert schema["required"] == ["query"]
-    assert schema["properties"]["temporal"] == {
-        "default": False,
-        "description": schema["properties"]["temporal"]["description"],
-        "type": "boolean",
-    }
+    temporal_schema = schema["properties"]["temporal"]
+    assert temporal_schema["default"] is False
+    assert temporal_schema["type"] == "boolean"
+    assert isinstance(temporal_schema["description"], str)
+    # Pydantic versions may add an optional "title" key to generated schemas.
+    assert set(temporal_schema) <= {"default", "description", "type", "title"}
     for name in ("created_after", "created_before", "updated_after", "updated_before"):
         parts = schema["properties"][name]["anyOf"]
         strings = [part for part in parts if part.get("type") == "string"]
