@@ -15,7 +15,7 @@
  "system_spec": "mnemosyne-semantic",
  "system_config": {
   "package": "birkin-mnemosyne",
-  "version": "0.9.0",
+  "version": "0.9.1",
   "semantic": true,
   "llm_at_query_time": false
  },
@@ -99,12 +99,12 @@
   }
  },
  "env": {
-  "commit": "15163b8d2d577287a15f79c9f6d8789c201e64af",
+  "commit": "7a973f7d748b4a80afe8573e5eca4c916e34388a",
   "dirty": false,
-  "python": "3.13.18",
-  "platform": "Linux x86_64",
-  "run_at": "2026-12-11T03:04:22Z",
-  "wall_s": 75.5
+  "python": "3.13.13",
+  "platform": "Darwin arm64",
+  "run_at": "2026-12-29T03:18:36Z",
+  "wall_s": 76.8
  },
  "queries": [
 {"id":"e47becba","meta":{"type":"single-session-user"},"gold_ranks":[1],"n_gold":1},

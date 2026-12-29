@@ -16,7 +16,7 @@
  "system_spec": "mnemosyne-core",
  "system_config": {
   "package": "birkin-mnemosyne",
-  "version": "0.9.0",
+  "version": "0.9.1",
   "semantic": false,
   "llm_at_query_time": false
  },
@@ -161,12 +161,12 @@
   }
  },
  "env": {
-  "commit": "0dcfad80a6486f0296723419cdee6c12e8034ace",
+  "commit": "7a973f7d748b4a80afe8573e5eca4c916e34388a",
   "dirty": false,
-  "python": "3.13.18",
-  "platform": "Linux x86_64",
-  "run_at": "2026-12-11T01:55:38Z",
-  "wall_s": 0.5
+  "python": "3.13.13",
+  "platform": "Darwin arm64",
+  "run_at": "2026-12-29T03:13:03Z",
+  "wall_s": 0.3
  },
  "queries": [
 {"id":"claude-opus-5.5/g-en03/exact","meta":{"lang":"en","kind":"exact","author":"claude-opus-5.5"},"gold_ranks":[1],"n_gold":1},
