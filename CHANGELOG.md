@@ -4,6 +4,27 @@
 
 ### Added
 
+- Deterministic, read-only entity/peer cards derived from active vault notes
+  (`birkin_mnemosyne.entity_cards`; the package's lazy `entity_cards` export
+  is the callable module, forwarding to its public function). Label entities come from
+  `person`, `project` and `entity` labels; active `type: person`/`project`
+  notes are entity notes, merged by exact id, with incoming/outgoing
+  `[[wikilink]]` neighbors as linked facts and frontmatter `aliases`/`alias`
+  as extra matching names. Direct and linked evidence deduplicates per source
+  note. Facts are ordered declared first, updated descending, key ascending and
+  capped at 40 per card; archive, expired, top-level `system/` and
+  `superseded_by` notes are skipped. Tolerant provenance separates valid
+  `stated`/absent declared facts from `deduced`/`induced`/`observation` and
+  malformed inferred facts. Task matching is case-insensitive whole-word/phrase
+  matching on ids, display names and aliases, never bodies; explicit selectors
+  override task; with neither selection no cards are returned. Adds MCP
+  `memory_entity_cards` (read-only, returns cards and rendered text), CLI
+  `mnemosyne entity-cards` (aliases `entities`, `entity-card`, optional
+  `--json`), Hermes `birkin_memory_entity_cards`, and opt-in Hermes legacy
+  prefetch injection via `VaultProvider(entity_cards_prefetch=True)` or
+  `MNEMOSYNE_ENTITY_CARDS=1` (off by default; complete handoff and INDEX
+  bundles unchanged). No new storage, index format, model, network call or
+  file writes.
 - Optional deterministic token budgets for ranked recall. MCP `memory_search`,
   Hermes `birkin_memory_search` and CLI `mnemosyne search --max-tokens` accept
   an integer budget from 1 to 200000 and report `budget` metadata only when one

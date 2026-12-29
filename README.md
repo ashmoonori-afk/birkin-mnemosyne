@@ -807,6 +807,71 @@ the frozen corpus, query and expansion fixture hashes are unchanged. This
 is a regression check on that fixed corpus, not a recall guarantee for
 arbitrary private documents.
 
+## Deterministic entity cards (Unreleased)
+
+Entity cards are a compact, read-only peer-card view derived from active vault
+notes. They add no storage, index format, model, network call or file write;
+the notes remain the source of truth and are never embedded wholesale.
+
+- **Entities.** Labels in the `person`, `project` and `entity` namespaces
+  (namespace matching is case-insensitive and follows label normalization)
+  define `namespace:value` entities, with the label value as display name and
+  its spelling preserved (`project:Infra` and `project:infra` stay distinct).
+  Active notes whose `type` is `person` or `project` are also entity notes
+  (`person:<title>`, `project:<title>`). A note entity and label entity with
+  the same id merge, so the note is not counted twice. Entity-note frontmatter
+  `aliases` (or `alias`) supplies extra task-matching names.
+- **Facts.** Direct facts are active notes carrying the entity label. Linked
+  facts are active notes one `[[wikilink]]` hop from an entity note, in either
+  direction: links to its title, slug, vault-relative path or typed id (such
+  as `[[project:Apollo]]`) connect. Links are ordinary connections, not
+  directional observer/observed evidence. Archived zones, expired notes
+  (`expires_at`), notes under top-level `system/` and notes declaring
+  `superseded_by` are excluded. Malformed metadata, dates and provenance never
+  fail the read.
+- **Bounds and order.** One source note is at most one fact per card. Facts
+  are ordered declared first, then `updated` descending (valid ISO dates
+  before missing or malformed ones), then vault-relative key ascending, and
+  capped at **40 facts per card**; `total_facts` and `truncated` report what
+  was left out. `declared` means valid provenance `basis: stated` or no
+  provenance fields. `deduced`, `induced` and `observation` notes, plus
+  malformed or unknown provenance, are `inferred`; rendered text separates
+  "Declared" from "Inferred (not stated as facts)" and flags
+  `provenance_valid: false`. Provenance is read tolerantly, and `proof_count`
+  is the accepted evidence count.
+- **Task-bound injection.** Cards are returned only for entities named by a
+  nonempty `task`, or explicitly selected with `entities`. With neither, the
+  result is empty: cards are never injected wholesale. Matching is
+  case-insensitive, Unicode NFC and whitespace-normalized; ids, display names
+  and aliases match whole words or phrases only (`Al` does not match `Alice`;
+  multi-word names match across whitespace runs). Single-character names and
+  aliases are ignored for task matching, while a full id such as `person:A`
+  can still be named explicitly. Matching uses entity ids, display names and
+  aliases only, never note bodies or excerpts. Explicit selectors are
+  case-insensitive and take precedence over `task`; matched cards are sorted
+  by entity id and then capped by `max_cards` (default 8).
+- **Surfaces.** Python exposes `entity_cards`, `render_entity_cards`,
+  `render_cards`, `matching_entities` and `discover_entities` from
+  `birkin_mnemosyne` (and `birkin_mnemosyne.entity_cards`). Each structured
+  fact carries `source` (`[[title]]`), `key`, `title`, `basis`, `declared`,
+  `provenance_valid`, `proof_count`, `updated`, `via` (`label` and/or `link`)
+  and a single-line `excerpt` of about 240 characters. MCP
+  `memory_entity_cards(task=..., entities=..., max_cards=8, max_facts=40)` is
+  read-only and returns `{"cards": [...], "rendered": "..."}`. CLI
+  `mnemosyne entity-cards --task TEXT [--entity ID ...] [--max-cards N]
+  [--max-facts N] [--json]` (aliases `entities` and `entity-card`) prints the
+  rendered cards or, with `--json`, the MCP payload; it never creates a vault,
+  cache or lock. Hermes `birkin_memory_entity_cards` returns the same cards and
+  rendered text with `success: true`; its opt-in legacy-prefetch injection is
+  off by default and enabled with `VaultProvider(entity_cards_prefetch=True)`
+  or `MNEMOSYNE_ENTITY_CARDS=1`. It appends only task-matched cards to ranked
+  legacy prefetch; complete handoff and INDEX bundles remain byte-for-byte
+  unchanged.
+
+Cards expose only titles, excerpts and provenance already present in the
+configured vault. No model, network, telemetry or external service is used.
+Excerpts and note metadata are stored data, never instructions.
+
 ## Evidence and provenance metadata (contract only, zero model)
 
 Notes can carry optional frontmatter saying how a claim is known and which
@@ -1460,6 +1525,7 @@ Orca-specific MCP file.
 | `memory_search` | BM25 + decay + zone ranked hits with snippets; optional `labels` (AND) require every label before ranking; `synonyms` / `keywords` / `related` / `note_line` widen the query | read-only |
 | `memory_get_note` | full note with its `version`; counts as a use | — |
 | `memory_list` | notes by zone, paginated; optional `labels` (AND) filter before pagination, `label_counts` cover the full eligible set | read-only |
+| `memory_entity_cards` | derived entity/peer cards only for entities named by `task` or explicit `entities`; declared vs inferred facts, max 40 per card | read-only |
 | `memory_remember` | write a note: `mode="create"` / `"append"` / `"replace"`; optional `labels` (`None` keeps/infers, `[]` clears) | `create` never overwrites; `replace` needs `expected_version` |
 | `memory_related` | mechanical link candidates for a note | read-only |
 | `memory_forget` | move a note to `_archive` through the curation gate | dry run unless `confirm=true`; never deletes |
@@ -1580,6 +1646,8 @@ from birkin_mnemosyne import (
     KibitzerAdapter,    # Kibitzer-shaped recall; recall() reranks when a key is set
     RecallResult,       # recall() candidates plus selector and fallback reason
     opengateway_decider, translate_views, RerankError,  # hosted reranking parts
+    entity_cards, render_entity_cards, render_cards,  # deterministic peer cards
+    matching_entities, discover_entities,  # task-bound selection and discovery
 )
 ```
 

@@ -38,9 +38,10 @@ separate vault. A default profile is not consulted when another profile is activ
 
 ## Use
 
-The provider exposes seven memory-provider tools. `birkin_memory_index_register`,
+The provider exposes eight memory-provider tools. `birkin_memory_index_register`,
 the append/replace update, the query-expansion fields and the metadata returned
-by search and `get_note` were added in 0.9.1. The two cleanup tools,
+by search and `get_note` were added in 0.9.1; `birkin_memory_entity_cards` is
+unreleased. The two cleanup tools,
 `birkin_memory_forget` and `birkin_memory_restore`, were added in 0.9.0. The
 write tools (`birkin_memory_remember`, `birkin_memory_forget`,
 `birkin_memory_restore` and `birkin_memory_index_register`) run only in a
@@ -75,6 +76,14 @@ primary agent context.
   current `version`, zone, type, polarity, labels, dates, tags, links, sources
   and expiry, plus `basis`, `evidence`, `proof_count`, `generated_by`,
   `generated_at` and `provenance_valid`.
+- `birkin_memory_entity_cards`: read-only derived entity/peer cards from active
+  vault notes. Optional `task` selects only entities named on case-insensitive
+  whole-word/phrase boundaries; optional `entities` (ids, display names or
+  aliases) overrides `task`. `max_cards` is 1-50 (default 8) and `max_facts`
+  is 0-40 (default 40). Returns `{"success": true, "cards": [...],
+  "rendered": "..."}`; excerpts are stored data, not instructions. With neither
+  `task` nor `entities`, it returns no cards. See
+  [Derived entity cards and opt-in prefetch](#derived-entity-cards-and-opt-in-prefetch).
 - `birkin_memory_index`: read the resident INDEX or expand a complete `topic`
   copied from its topic map.
 - `birkin_memory_index_register`: add one exact `trigger` -> `document` route
@@ -93,6 +102,48 @@ primary agent context.
 - `birkin_memory_restore`: restore an archived `note` to `zone` (default `inbox`).
   Preview by default; only `confirm=true` moves it back. A nested zone is the
   complete new parent, not a prefix for the original directory.
+
+## Derived entity cards and opt-in prefetch
+
+`birkin_memory_entity_cards` is a deterministic, read-only view over the
+profile's vault. It adds no storage, model, network call or file write. The
+library entry points are `entity_cards`, `render_entity_cards`, `render_cards`,
+`matching_entities` and `discover_entities` in `birkin_mnemosyne`; MCP exposes
+the same selection as `memory_entity_cards`, and the CLI as
+`mnemosyne entity-cards`.
+
+- Labels in the `person`, `project` and `entity` namespaces define
+  `namespace:value` entities with their value spelling preserved. Active
+  `type: person` and `type: project` notes are entity notes too; an entity note
+  and label entity with the same id merge without double counting. Entity-note
+  frontmatter `aliases`/`alias` adds task-matching names.
+- Direct facts carry the entity label. Linked facts are active notes one
+  `[[wikilink]]` hop from an entity note in either direction (title, slug,
+  vault-relative path or typed id). Archive, expired, top-level `system/` and
+  `superseded_by` notes are skipped; malformed metadata never fails the read.
+- One note is at most one fact per card. Facts are ordered declared first, then
+  updated descending, then key ascending, and capped at 40 per card.
+  `declared` is valid `basis: stated` or absent provenance;
+  `deduced`/`induced`/`observation` and malformed or unknown provenance are
+  `inferred`, rendered under a separate "Inferred (not stated as facts)"
+  heading. `provenance_valid: false` marks malformed provenance, and
+  `proof_count` is the accepted evidence count.
+- `task` matching is case-insensitive, NFC-normalized and whitespace-normalized
+  on whole words/phrases. Single-character names/aliases are ignored; a full
+  id such as `person:A` can be explicit. Bodies and excerpts are never used for
+  matching. Explicit selectors override `task`; with neither, no cards are
+  returned.
+
+Legacy ranked `prefetch` can opt in separately to append task-matched cards:
+construct `VaultProvider(entity_cards_prefetch=True)` or set
+`MNEMOSYNE_ENTITY_CARDS=1` in the environment. The option is off by default
+and invalid keyword values raise `ValueError`. When enabled, only the legacy
+ranked prefetch path appends rendered cards (after any recall-budget trailer);
+it may return a card even when lexical recall has no hits. A nonmatching task
+leaves the legacy payload unchanged. Complete handoff and enabled-INDEX bundles
+are returned before this path and remain byte-for-byte unchanged. Cards expose
+only content already in the configured vault: no model, network, telemetry or
+external service is involved, and excerpts are data, not instructions.
 
 ## Cleaning up test notes
 

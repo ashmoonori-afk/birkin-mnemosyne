@@ -764,6 +764,63 @@ AND 필터이며 `null`이나 `[]`는 필터를 켜지 않습니다. 설치·활
 원본 시험 자료의 해시도 같았습니다. 이는 이 고정 자료의 회귀 검증이며,
 임의의 개인 문서에서 회수율을 보장하는 수치는 아닙니다.
 
+## 결정적 엔티티 카드 (Unreleased)
+
+엔티티 카드는 활성 볼트 노트에서 파생한 간결한 읽기 전용 peer-card 뷰입니다.
+새 저장소, 인덱스 형식, 모델, 네트워크 호출, 파일 쓰기를 추가하지 않으며
+노트가 진실의 원천이고 통째로 주입되지 않습니다.
+
+- **엔티티.** `person`, `project`, `entity` 네임스페이스 라벨(네임스페이스는
+  대소문자를 무시하며 라벨 정규화 규칙을 따름)은 `namespace:value` 엔티티를
+  정의합니다. 라벨 값이 표시 이름이고 표기는 보존되므로 `project:Infra`와
+  `project:infra`는 구별됩니다. `type`이 `person` 또는 `project`인 활성 노트도
+  엔티티 노트(`person:<title>`, `project:<title>`)입니다. 같은 id의 노트
+  엔티티와 라벨 엔티티는 합쳐져 노트가 두 번 세어지지 않습니다. 엔티티 노트
+  frontmatter의 `aliases`(또는 `alias`)는 태스크 매칭용 별칭입니다.
+- **사실.** 직접 사실은 엔티티 라벨을 가진 활성 노트입니다. 연결 사실은 엔티티
+  노트에서 `[[wikilink]]` 한 홉 거리의 활성 노트이며 양방향입니다: 제목, 슬러그,
+  볼트 상대 경로 또는 타입 있는 id(`[[project:Apollo]]` 등)로 연결합니다. 링크는
+  일반 연결이며 방향성 observer/observed 근거가 아닙니다. `_archive` 영역, 만료된
+  노트(`expires_at`), 최상위 `system/` 아래 노트, `superseded_by`를 선언한 노트는
+  제외됩니다. 잘못된 메타데이터·날짜·provenance 때문에 읽기가 실패하지 않습니다.
+- **상한과 순서.** 원본 노트 하나는 카드마다 최대 하나의 사실입니다. 사실은
+  declared 우선, 그 다음 `updated` 내림차순(유효한 ISO 날짜가 없거나 잘못된 값보다
+  앞), 그 다음 볼트 상대 키 오름차순이며 카드당 **40개 사실**로 제한됩니다.
+  `total_facts`와 `truncated`가 생략된 개수를 알립니다. `declared`는 유효한
+  provenance의 `basis: stated`이거나 provenance 필드가 없는 경우입니다.
+  `deduced`, `induced`, `observation` 노트와 잘못되거나 알 수 없는 provenance는
+  `inferred`이며, 렌더링 텍스트는 "Declared"와 "Inferred (not stated as facts)"를
+  분리하고 `provenance_valid: false`를 표시합니다. Provenance는 관대하게 읽고
+  `proof_count`는 수용된 근거 개수입니다.
+- **태스크 한정 주입.** 카드는 비어 있지 않은 `task`가 엔티티를 지명하거나
+  `entities`로 명시 선택했을 때만 반환됩니다. 둘 다 없으면 결과는 비어 있으며
+  카드를 통째로 주입하지 않습니다. 매칭은 대소문자 무시, 유니코드 NFC, 공백
+  정규화를 사용하며 id·표시 이름·별칭만 전체 단어/구문으로 일치합니다(`Al`은
+  `Alice`와 일치하지 않고 여러 단어 이름은 공백 열을 넘어 일치). 한 글자 이름과
+  별칭은 태스크 매칭에서 무시되지만 `person:A` 같은 전체 id는 명시할 수 있습니다.
+  매칭에는 엔티티 id·표시 이름·별칭만 쓰고 노트 본문이나 발췌문은 쓰지 않습니다.
+  명시 선택자는 대소문자를 무시하며 `task`보다 우선합니다. 일치한 카드는 엔티티
+  id로 정렬한 뒤 `max_cards`(기본 8)로 제한합니다.
+- **표면.** Python은 `birkin_mnemosyne`(및 `birkin_mnemosyne.entity_cards`)에서
+  `entity_cards`, `render_entity_cards`, `render_cards`, `matching_entities`,
+  `discover_entities`를 제공합니다. 구조화된 각 사실에는 `source`(`[[title]]`),
+  `key`, `title`, `basis`, `declared`, `provenance_valid`, `proof_count`, `updated`,
+  `via`(`label` 및/또는 `link`), 약 240자 한 줄 `excerpt`가 있습니다. MCP
+  `memory_entity_cards(task=..., entities=..., max_cards=8, max_facts=40)`는
+  읽기 전용이며 `{"cards": [...], "rendered": "..."}`를 반환합니다. CLI
+  `mnemosyne entity-cards --task TEXT [--entity ID ...] [--max-cards N]
+  [--max-facts N] [--json]`(별칭 `entities`, `entity-card`)는 렌더링 텍스트를
+  출력하고 `--json`에서는 MCP 페이로드를 출력하며 볼트·캐시·잠금 파일을 만들지
+  않습니다. Hermes `birkin_memory_entity_cards`는 같은 카드와 렌더링 텍스트를
+  `success: true`와 함께 반환합니다. 선택적인 기존 prefetch 주입은 기본 꺼짐이고
+  `VaultProvider(entity_cards_prefetch=True)` 또는
+  `MNEMOSYNE_ENTITY_CARDS=1`로 켜며, 순위 기반 기존 prefetch에 태스크와 일치한
+  카드만 덧붙입니다. 완전한 handoff와 INDEX 번들은 바이트 단위로 변하지 않습니다.
+
+카드는 설정된 볼트에 이미 있는 제목·발췌문·provenance만 노출합니다. 모델, 네트워크,
+텔레메트리, 외부 서비스는 쓰지 않으며 발췌문과 노트 메타데이터는 저장된 데이터일 뿐
+지시가 아닙니다.
+
 ## 근거·출처(provenance) 메타데이터 (계약만, 모델 없음)
 
 노트에는 주장이 어떻게 알려졌는지와 어떤 정확한 구절이 뒷받침하는지 선택적
@@ -1394,6 +1451,7 @@ MCP 파일을 추정하지 않고, 실제 작업 트리에서 실행하는 에�
 | `memory_search` | 스니펫이 있는 BM25 + 감쇠 + 영역 순위 결과. 선택 사항인 `synonyms` / `keywords` / `related` / `note_line`이 쿼리를 넓힘. `labels`(AND) 필터; 생략/`[]` = 필터 없음 | 읽기 전용 |
 | `memory_get_note` | `version`이 있는 전체 노트. 사용으로 집계됨 | - |
 | `memory_list` | 영역별 노트, 페이지네이션. `labels`(AND) 필터와 전체 자격 노트의 `label_counts` | 읽기 전용 |
+| `memory_entity_cards` | `task`가 지명하거나 `entities`로 명시한 엔티티의 파생 peer 카드만 반환. declared/inferred 사실, 카드당 최대 40개 | 읽기 전용 |
 | `memory_remember` | 노트 쓰기: `mode="create"` / `"append"` / `"replace"`. `labels`는 None=유지/부재 시 추론, `[]`=제거 | `create`는 절대 덮어쓰지 않음. `replace`는 `expected_version` 필요 |
 | `memory_related` | 한 노트의 기계적 링크 후보 | 읽기 전용 |
 | `memory_forget` | 큐레이션 게이트를 거쳐 노트를 `_archive`로 이동 | `confirm=true`가 아니면 드라이 런. 절대 삭제하지 않음 |
@@ -1510,6 +1568,8 @@ from birkin_mnemosyne import (
     KibitzerAdapter,    # Kibitzer 형태 회상; 키가 있으면 recall()이 재정렬
     RecallResult,       # recall() 후보와 선택 방식·대체 이유
     opengateway_decider, translate_views, RerankError,  # 호스팅 재정렬 구성 요소
+    entity_cards, render_entity_cards, render_cards,  # 결정적 peer 카드
+    matching_entities, discover_entities,  # 태스크 한정 선택과 탐색
 )
 ```
 
