@@ -18,9 +18,15 @@ from pathlib import Path
 from typing import Any
 
 from . import frontmatter
+from .evidence import declared_provenance_fields, provenance_fields_from_text
 from .label_values import LabelError, normalize_labels
 from .memory import _is_expired, _snippet
 from .mnemosyne import ARCHIVE_ZONE, Mnemosyne, expansion_weights, normalize_zone, slug, tokenize
+from .token_budget import (
+    MAX_RECALL_TOKENS,
+    canonical_json_tokens,
+    pack_items,
+)
 from .vault_paths import archived_zone
 
 NOTE_COMMANDS = ("search", "list", "show")
@@ -60,6 +66,10 @@ def add_notes_parsers(
     _ = search.add_argument(
         "--note-line", dest="note_line", default=None,
         help="one sentence written like a note that would answer the question")
+    _ = search.add_argument(
+        "--max-tokens", dest="max_tokens", type=int, default=None,
+        help="optional estimated-token budget for returned hits, "
+        f"1-{MAX_RECALL_TOKENS} (default: unlimited)")
     listed = commands.add_parser(
         "list", help="list notes newest first as JSON", allow_abbrev=False,
     )
@@ -115,10 +125,20 @@ def _bounded(value: int, high: int, flag: str,
     return value
 
 
-def _read(dex: Mnemosyne, meta: dict[str, Any]) -> tuple[dict[str, Any], str]:
+def _read(dex: Mnemosyne, meta: dict[str, Any]
+          ) -> tuple[dict[str, Any], str, str]:
     text = (dex.vault / meta["rel"]).read_text(encoding="utf-8",
                                                errors="replace")
-    return frontmatter.parse(text)
+    fields, body = frontmatter.parse(text)
+    return fields, body, text
+
+
+def _quiet_note_text(vault: Path, rel: str) -> str:
+    """A note's text for tolerant metadata reads; never raises."""
+    try:
+        return (vault / rel).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
 
 
 def _print(payload: dict[str, Any]) -> int:
@@ -150,6 +170,10 @@ def _note_line(value: str | None, parser: argparse.ArgumentParser) -> str | None
 def _search(dex: Mnemosyne, args: argparse.Namespace,
             parser: argparse.ArgumentParser) -> int:
     limit = _bounded(args.limit, SEARCH_LIMIT_MAX, "--limit", parser)
+    max_tokens = (
+        None if args.max_tokens is None
+        else _bounded(args.max_tokens, MAX_RECALL_TOKENS, "--max-tokens", parser)
+    )
     zone = _zone(args.zone, parser)
     expansions = {tier: value for tier, value in (
         ("synonyms", _expansion(args.synonyms, "--synonym", parser)),
@@ -163,8 +187,9 @@ def _search(dex: Mnemosyne, args: argparse.Namespace,
     results: list[dict[str, Any]] = []
     for hit in dex.search(args.query, limit=limit, zone=zone, labels=args.labels,
                           expansions=expansions or None):
+        text = ""
         try:
-            _, body = _read(dex, hit)
+            _, body, text = _read(dex, hit)
         except OSError:
             body = hit["summary"]
         results.append({
@@ -174,7 +199,13 @@ def _search(dex: Mnemosyne, args: argparse.Namespace,
             "labels": hit.get("labels", []),
             "snippet": _snippet(body, terms),
             "related": [slug(title) for title in hit["links"][:3]],
+            **declared_provenance_fields(text),
         })
+    if max_tokens is not None:
+        packed = pack_items(results, max_tokens=max_tokens,
+                            cost=canonical_json_tokens)
+        return _print({"results": list(packed.items),
+                       "budget": packed.metadata()})
     return _print({"results": results})
 
 
@@ -187,6 +218,7 @@ def _list(dex: Mnemosyne, args: argparse.Namespace,
     zone = _zone(args.zone, parser)
     wanted = frozenset(normalize_labels(args.labels or ()))
     notes: list[dict[str, Any]] = []
+    rels: dict[str, str] = {}
     label_counts: dict[str, int] = {}
     for key, entry in dex.entries().items():
         if _is_expired(entry):
@@ -210,12 +242,17 @@ def _list(dex: Mnemosyne, args: argparse.Namespace,
                       "polarity": entry["polarity"],
                       "labels": entry.get("labels", []),
                       "updated": entry["updated"]})
+        rels[key] = entry["rel"]
         for label in normalized:
             label_counts[label] = label_counts.get(label, 0) + 1
     notes.sort(key=lambda note: (note["updated"], note["slug"]), reverse=True)
+    page = notes[offset:offset + limit]
+    for note in page:
+        note.update(declared_provenance_fields(
+            _quiet_note_text(dex.vault, rels[note["slug"]]), full=False))
     return _print({"total": len(notes), "offset": offset,
                    "label_counts": label_counts,
-                   "notes": notes[offset:offset + limit]})
+                   "notes": page})
 
 
 def _show(dex: Mnemosyne, args: argparse.Namespace,
@@ -227,7 +264,7 @@ def _show(dex: Mnemosyne, args: argparse.Namespace,
               f"(slug {slug(args.note)!r}); use search or list",
               file=sys.stderr)
         return ABSENT_EXIT
-    fields, body = _read(dex, meta)
+    fields, body, text = _read(dex, meta)
     try:
         version = int(fields.get("version") or 0)
     except (TypeError, ValueError):
@@ -240,4 +277,5 @@ def _show(dex: Mnemosyne, args: argparse.Namespace,
                    "sources": fields.get("sources") or [],
                    "updated": meta["updated"],
                    "expires_at": meta.get("expires_at"),
-                   "body": body.strip()})
+                   "body": body.strip(),
+                   **provenance_fields_from_text(text)})

@@ -4,6 +4,46 @@
 
 ### Added
 
+- Optional deterministic token budgets for ranked recall. MCP `memory_search`,
+  Hermes `birkin_memory_search` and CLI `mnemosyne search --max-tokens` accept
+  an integer budget from 1 to 200000 and report `budget` metadata only when one
+  is set. The estimate is `ceil(UTF-8 bytes / 4)` over each complete returned
+  hit's canonical JSON (metadata included, not only the snippet), not a model
+  tokenizer. Rank order is preserved and hits stay whole: an oversized hit is
+  skipped so later smaller hits may fit; if none fits, the top-ranked hit is
+  returned whole and marked `over_budget`. Omitted budgets keep existing
+  payloads, results and ordering unchanged.
+- `birkin_mnemosyne.token_budget` provides the pure packer
+  (`pack_items`/`Packed.metadata()`). Hermes legacy ranked lexical prefetch
+  can opt in separately with `VaultProvider(prefetch_max_tokens=N)` or
+  `MNEMOSYNE_PREFETCH_MAX_TOKENS`; omitted hits (or an over-budget top hit)
+  append a visible recall-budget trailer to the valid JSON hits. Invalid
+  constructor or environment values raise `ValueError`.
+- Evidence/provenance metadata contract for notes (zero model, read-only in this
+  phase). New stdlib module `birkin_mnemosyne.evidence` with `BASIS_VALUES`
+  (`stated`, `deduced`, `induced`, `observation`), deterministic minimum
+  evidence counts, `EvidenceError`, strict `validate_provenance`, tolerant
+  `read_provenance`, `format_provenance` and lazy package exports.
+  `proof_count` must match the evidence and is never trusted over it;
+  `quote_sha256` must be 64 lowercase hex characters and match the normalised
+  quote when both are present; induced notes need at least two evidence items
+  from at least two distinct `source` values; observation needs at least two
+  items; derived bases require `generated_by` and an ISO-8601 `generated_at`.
+  Source resolution and generation are deferred, with no model or new
+  dependency involved.
+- Read exposure of provenance. MCP `memory_search` hits, `memory_get_note`,
+  CLI `mnemosyne search` and `show`, and Hermes `birkin_memory_search`,
+  `birkin_memory_get_note` and legacy prefetch hits return `basis`, `evidence`,
+  `proof_count`, `generated_by`, `generated_at` and `provenance_valid`.
+  `memory_list` entries and `mnemosyne list` return the lightweight `basis`,
+  `proof_count` and `provenance_valid`. A note that declares no provenance adds
+  no fields to search hits, prefetch hits or list entries; reading that one note
+  spells out the defaults (`stated`, empty evidence, `provenance_valid: true`).
+  Malformed metadata returns `provenance_valid: false` and never breaks search,
+  list or get.
+  `write_note` and `memory_remember` are unchanged; handwritten provenance
+  blocks are preserved verbatim on append/replace. Ranking and access tracking
+  are unchanged.
 - CLI `mnemosyne store migrate VAULT DATABASE [--default-source
   RUN:PERSON:SCOPE]` copies a Markdown vault into a SQLite store through
   `birkin_mnemosyne.store.migrate`, prints the `MigrationReport` fields as
@@ -31,6 +71,15 @@ This vertical slice exposes only the CLI/store surface. MCP, the Hermes
 provider, the vault CLI commands, INDEX, handoffs and semantic retrieval
 remain vault-only and are not wired to SQLite yet; SQLite writes beyond
 migration remain library-only through `SqliteStore`.
+
+### Unchanged
+
+- Complete startup bundles, resident/topic INDEX views, INDEX registration
+  results and handoff prefetch are never trimmed or altered by a recall
+  budget. Hermes `prefetch` keeps its complete `StartupReader` bundle when a
+  managed INDEX is enabled and its complete handoff bundle when handoff context
+  exists, regardless of `prefetch_max_tokens`; host spill or a budgeted
+  `birkin_memory_search` remain the bounded alternatives.
 
 ## 0.9.1 - 2026-12-24
 

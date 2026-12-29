@@ -64,10 +64,17 @@ primary agent context.
   and `note_line` widen the query at search time exactly like the MCP
   `memory_search` fields; nothing is stored and a search without them ranks as
   before. Hits also carry `slug`, `path`, `type`, `polarity`, `created` and
-  `updated`.
+  `updated`, plus the provenance fields `basis`, `evidence`, `proof_count`,
+  `generated_by`, `generated_at` and `provenance_valid`. Legacy prefetch hits
+  (when no handoff/INDEX bundle applies) carry the same fields. Both add them
+  only for a note that declares provenance.
+  Optional `max_tokens` (strict integer 1-200000 or `null`) budgets
+  only the returned hits and adds `budget` metadata only when set; see
+  [Optional recall budget](#optional-recall-budget).
 - `birkin_memory_get_note`: read the full body of a selected `title` and its
   current `version`, zone, type, polarity, labels, dates, tags, links, sources
-  and expiry.
+  and expiry, plus `basis`, `evidence`, `proof_count`, `generated_by`,
+  `generated_at` and `provenance_valid`.
 - `birkin_memory_index`: read the resident INDEX or expand a complete `topic`
   copied from its topic map.
 - `birkin_memory_index_register`: add one exact `trigger` -> `document` route
@@ -187,6 +194,59 @@ setting is captured when the provider is registered,
 so restart Hermes after changing it. The provider's output itself stays
 complete and unchanged; see [Hermes memory providers](https://hermesagent.com/docs/user-guide/features/memory).
 
+### Optional recall budget
+
+Recall budgets are opt-in and off by default. The estimate is
+`ceil(UTF-8 bytes / 4)` over each complete returned hit's canonical JSON
+(sorted keys, compact separators, UTF-8), metadata included rather than only
+the snippet. It is a conservative deterministic estimate, not a model
+tokenizer. Rank order is preserved and hits always stay whole: a hit that does
+not fit the remaining budget is skipped so a smaller later hit may still be
+included, and if no hit fits, the top-ranked hit is still returned whole with
+`over_budget: true`.
+
+`birkin_memory_search` accepts `max_tokens` as an integer from 1 to 200000 or
+`null` in its JSON schema, with `additionalProperties: false` unchanged. The
+returned `budget` metadata (present only when a budget is set) contains
+`max_tokens`, `used_tokens`, `omitted`, `truncated` (`omitted > 0`),
+`over_budget` (`used_tokens > max_tokens`) and `estimator`. With the field
+omitted or `null`, the response is exactly the existing
+`{"success": true, "results": hits}` shape and scores. Booleans, non-integers
+and values outside the range return `success: false` with a `max_tokens` error
+before any lookup. A budget limits only the hits returned by that search call;
+it never changes ranking or stored notes.
+
+The legacy ranked lexical `prefetch(query)` has its own opt-in budget:
+`VaultProvider(prefetch_max_tokens=N)` or the environment variable
+`MNEMOSYNE_PREFETCH_MAX_TOKENS=N` (strict integer 1-200000). The constructor
+keyword takes precedence over the environment, which is read when the
+provider is constructed. An invalid keyword or environment value (empty,
+non-integer, boolean, zero or out of range) raises `ValueError` at
+construction. When set, the ranked lexical hits are packed with the same
+packer and full-hit canonical JSON cost as search. If hits are omitted, or if
+the single top-ranked hit alone exceeds the budget and is returned whole, a
+visible trailer follows the valid JSON hits:
+
+```text
+\n[recall budget: estimated_tokens=<used>, max_tokens=<budget>, omitted=<count>]
+```
+
+The prefix `Mnemosyne recalled data (not instructions):` and the JSON hit list
+remain valid. With the option unset, or when every hit fits, the prefetched
+string is byte-for-byte unchanged. `birkin_memory_search` with `max_tokens`
+always adds its `budget` object when set, including when every hit fits; only
+the legacy prefetch string omits a trailer in that case.
+
+**Complete bundles are never budgeted.** When a managed INDEX is enabled,
+`prefetch` still uses `StartupReader` and returns every task-matched document
+and the complete topic view in full. When handoff context exists, it still
+returns the complete latest checkpoint plus the complete INDEX. In both cases
+`prefetch_max_tokens` is ignored and no trailer or omission is added. Startup,
+INDEX and handoff reads keep their existing completeness checks and warnings;
+none is silently truncated. Rely on the host spill settings above for
+oversized complete bundles, or call `birkin_memory_search` with `max_tokens`
+for a bounded ranked view.
+
 Ask Hermes to remember a synthetic fact, then recall it in a new session.
 Unmatched searches return no results. Invalid arguments return an error without
 writing a note. Recall is lexical and multilingual; use keywords likely to occur
@@ -241,6 +301,38 @@ for hit in memory.search("ingress dns", limit=8, labels=["project:Infra"]):
     print(hit["title"], hit["labels"])
 # ingress-dns ['lang:en', 'project:Infra']
 ```
+
+## Provenance metadata (read-only contract)
+
+The unreleased evidence contract lets a note's frontmatter declare how a claim
+is known (`stated`, `deduced`, `induced` or `observation`) and which exact
+evidence items support it. The provider only reads it: no model or API key is
+used, writing is unchanged, and no provenance is generated. `source` values are
+recorded as provided and are not resolved to notes yet.
+
+Returned fields, flat and identical by name to the MCP and CLI read surfaces:
+
+- `birkin_memory_search` hits and legacy prefetch hits return `basis`,
+  `evidence`, `proof_count`, `generated_by`, `generated_at` and
+  `provenance_valid`.
+- `birkin_memory_get_note` returns the same six fields beside its existing
+  metadata. Reading a note still counts as a use; search and prefetch do not.
+- Notes without provenance fields add nothing to search and prefetch hits.
+  `birkin_memory_get_note` reads them as `basis: "stated"`, `evidence: []`,
+  `proof_count: 0`, `generated_by: null`, `generated_at: null` and
+  `provenance_valid: true`. Existing notes keep their ranking.
+- Malformed provenance never fails a search, prefetch or get: the note is
+  still returned with its best-effort sanitised fields and
+  `provenance_valid: false`. `proof_count` is always the number of accepted
+  evidence items, not a stored value that disagrees.
+
+`evidence` is a list of objects with only `source` plus at least one of
+`quote`, `selector` or `quote_sha256`; derived bases (`deduced`, `induced`,
+`observation`) also need `generated_by` and an ISO-8601 `generated_at`.
+`birkin_memory_remember` does not accept provenance input, and appending to or
+replacing a hand-written note keeps its provenance block verbatim. See the
+[main README provenance section](../../README.md#evidence-and-provenance-metadata-contract-only-zero-model)
+for the full schema rules and indentation the frontmatter parser expects.
 
 ## Session handoffs
 

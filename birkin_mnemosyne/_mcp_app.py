@@ -27,19 +27,26 @@ from .consolidation import Answer, Choice, Consolidation, NoteSnapshot, RetireCh
 from .curation import evaluate_plan
 from .curation_contract import PLAN_VERSION, CurationOutcome
 from .curation_prompt import build_plan_prompt, mechanical_catalog
+from .evidence import declared_provenance_fields, provenance_fields_from_text
 from .handoff_context import scope_from_defaults
 from .handoff_records import HandoffError
 from .identity_reader import IdentityReader, IdentityReadError
 from .kibitzer import KibitzerAdapter
 from .label_values import LabelError, normalize_labels
 from .memory import VaultMemory, VersionMismatchError, _is_expired, _snippet
-from .memory_index import JsonValue, MemoryIndex, MemoryIndexError
+from .memory_index import MemoryIndex, MemoryIndexError
 from .memory_index_integrity import check_index
 from .memory_index_migration import split_note
 from .mnemosyne import ARCHIVE_ZONE, expansion_weights, normalize_zone, slug, tokenize
 from .note_lifecycle import forget_note, require_one_note, restore_note
 from .review_journal import ReviewError
 from .startup import StartupError, StartupReader
+from .token_budget import (
+    MAX_RECALL_TOKENS,
+    BudgetError,
+    canonical_json_tokens,
+    pack_items,
+)
 from .vault_lock import LOCK_FILE, VaultLock
 from .vault_paths import archived_zone, checked_note_path
 
@@ -209,6 +216,14 @@ def _note_preview(note: NoteSnapshot) -> dict[str, Any]:
             "body_chars": len(note.body)}
 
 
+def _quiet_note_text(vault: Path, rel: str) -> str:
+    """A note's text for tolerant metadata reads; never raises."""
+    try:
+        return (vault / rel).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+
+
 def create_server(vault: Path, *, evidence_required: bool = False,
                   identity_root: Path | None = None,
                   require_memory_index: bool = False,
@@ -256,10 +271,11 @@ def create_server(vault: Path, *, evidence_required: bool = False,
                             "use memory_search or memory_list")
         return key, meta
 
-    def _read(meta: dict[str, Any]) -> tuple[dict[str, Any], str]:
+    def _read(meta: dict[str, Any]) -> tuple[dict[str, Any], str, str]:
         text = (vault / meta["rel"]).read_text(encoding="utf-8",
                                                errors="replace")
-        return frontmatter.parse(text)
+        fm, body = frontmatter.parse(text)
+        return fm, body, text
 
     @server.tool(annotations=_READ)
     def memory_search(
@@ -285,6 +301,11 @@ def create_server(vault: Path, *, evidence_required: bool = False,
         labels: Annotated[list[str] | None, Field(
             description="only notes carrying every 'namespace:value' label "
             + "(AND); '[]' or omitted = no filter")] = None,
+        max_tokens: Annotated[int | None, Field(
+            strict=True, ge=1, le=MAX_RECALL_TOKENS,
+            description="optional estimated-token budget for returned hits "
+            "(ceil(UTF-8 bytes / 4) of each complete hit's canonical JSON, "
+            "metadata included); omitted = unlimited")] = None,
     ) -> dict[str, Any]:
         """Search memory notes (BM25 + usage decay + zone priority).
 
@@ -297,6 +318,18 @@ def create_server(vault: Path, *, evidence_required: bool = False,
         An optional `labels` list (AND) restricts hits to notes carrying
         every label before ranking; an empty or omitted list never changes
         scores or ordering. Returned hits carry the notes' stored labels.
+
+        `max_tokens` is an optional approximate budget for the ranked hits
+        returned by this call only (not for startup reads, INDEX or handoff
+        bundles). It estimates each complete hit, metadata included, as
+        ceil(UTF-8 bytes / 4) of canonical JSON: a deterministic, conservative
+        estimate, not a model tokenizer. Rank order is preserved; hits stay
+        whole, a hit that does not fit is skipped, and later smaller hits may
+        still fit. If no hit fits, the top hit is returned whole and marked
+        `over_budget`. When omitted the result is exactly {"results": hits};
+        with a budget it adds `budget` metadata (`max_tokens`, `used_tokens`,
+        `omitted`, `truncated`, `over_budget`, `estimator`). The budget never
+        changes scores or ordering and never truncates a hit.
 
         Returns ranked hits with a snippet around the matched terms. Searching
         does not count as using a note; memory_get_note does."""
@@ -314,8 +347,9 @@ def create_server(vault: Path, *, evidence_required: bool = False,
                             include_archive=include_archive,
                             expansions=expansions or None,
                             labels=wanted):
+            text = ""
             try:
-                _, body = _read(h)
+                _, body, text = _read(h)
             except OSError:
                 body = h["summary"]
             results.append({
@@ -325,7 +359,15 @@ def create_server(vault: Path, *, evidence_required: bool = False,
                 "labels": h.get("labels", []),
                 "snippet": _snippet(body, terms),
                 "related": [slug(t) for t in h["links"][:3]],
+                **declared_provenance_fields(text),
             })
+        if max_tokens is not None:
+            try:
+                packed = pack_items(results, max_tokens=max_tokens,
+                                    cost=canonical_json_tokens)
+            except BudgetError as exc:
+                raise ToolError(str(exc)) from exc
+            return {"results": list(packed.items), "budget": packed.metadata()}
         return {"results": results}
 
     @server.tool(annotations=_mutating("Get note", destructive=False))
@@ -339,7 +381,7 @@ def create_server(vault: Path, *, evidence_required: bool = False,
         ranking. Pass `version` back as expected_version to replace it."""
         key, meta = _require_note(note)
         try:
-            fm, body = _read(meta)
+            fm, body, text = _read(meta)
         except OSError as exc:
             raise ToolError(f"cannot read note: {exc}") from exc
         dex.record_access(key)
@@ -354,7 +396,8 @@ def create_server(vault: Path, *, evidence_required: bool = False,
                 "labels": meta.get("labels", []),
                 "sources": fm.get("sources") or [],
                 "updated": meta["updated"],
-                "expires_at": meta.get("expires_at"), "body": body.strip()}
+                "expires_at": meta.get("expires_at"), "body": body.strip(),
+                **provenance_fields_from_text(text)}
 
     @server.tool(annotations=_READ)
     def memory_list(
@@ -378,7 +421,8 @@ def create_server(vault: Path, *, evidence_required: bool = False,
         except LabelError as exc:
             raise ToolError(str(exc)) from exc
         z = _zone_name(zone)
-        notes: list[dict[str, JsonValue]] = []
+        notes: list[dict[str, Any]] = []
+        rels: dict[str, str] = {}
         label_counts: dict[str, int] = {}
         for s, e in dex.entries().items():
             if _is_expired(e):
@@ -401,12 +445,17 @@ def create_server(vault: Path, *, evidence_required: bool = False,
                           "zone": e["zone"] or "inbox",
                           "polarity": e["polarity"], "updated": e["updated"],
                           "labels": e.get("labels", [])})
+            rels[s] = e["rel"]
             for label in normalized:
                 label_counts[label] = label_counts.get(label, 0) + 1
         notes.sort(key=lambda n: (n["updated"], n["slug"]), reverse=True)
+        page = notes[offset:offset + limit]
+        for note in page:
+            note.update(declared_provenance_fields(
+                _quiet_note_text(vault, rels[note["slug"]]), full=False))
         return {"total": len(notes), "offset": offset,
                 "label_counts": label_counts,
-                "notes": notes[offset:offset + limit]}
+                "notes": page}
 
     @server.tool(annotations=_mutating("Remember", destructive=True))
     def memory_remember(
@@ -467,7 +516,7 @@ def create_server(vault: Path, *, evidence_required: bool = False,
                 s = dex.key_for(title) or s
             current = 0
             if existing is not None:
-                fm, _ = _read(existing)
+                fm, _, _ = _read(existing)
                 try:
                     current = int(fm.get("version") or 0)
                 except (TypeError, ValueError):

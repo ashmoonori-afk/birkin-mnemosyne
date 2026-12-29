@@ -201,6 +201,57 @@ mem.search(
 모델이 작성했으므로 상한선으로 읽어 주세요:
 [검색 시점 쿼리 확장](https://github.com/ashmoonori-afk/birkin-mnemosyne/blob/main/benchmarks/retrieval/RESULTS.md#latest-main-replay-2026-10-11).
 
+### 회상 토큰 예산(선택)
+
+순위가 매겨진 회상 결과에는 선택적인 결정적 토큰 예산을 적용할 수 있습니다.
+기본값은 꺼져 있고 `max_tokens`가 없으면 모든 표면이 이전과 똑같은 페이로드와
+순서를 반환합니다. 추정치는 저장소가 선언한 `ceil(UTF-8 bytes / 4)`로, 스니펫만이
+아니라 메타데이터를 포함한 반환 히트 전체의 정규(canonical) JSON(키 정렬,
+구분자 압축, UTF-8)을 잽니다. 모델 토크나이저가 아닌 보수적인 바이트 기반
+추정치입니다. 순위는 보존되고 반환 히트는 통째로 유지됩니다. 남은 예산에 들어가지
+않는 히트는 건너뛰므로 뒤의 더 작은 히트가 들어갈 수 있고, 아무 히트도 들어가지
+않으면 1순위 히트를 통째로 반환하며 `over_budget`으로 표시합니다. `budget`
+메타데이터는 `max_tokens`, `used_tokens`, `omitted`, `truncated`(`omitted > 0`),
+`over_budget`(`used_tokens > max_tokens`), `estimator`(`ceil(UTF-8 bytes / 4)`)를
+보고합니다.
+
+- MCP `memory_search`는 선택적 `max_tokens`(엄격한 정수 1~200000)를 받습니다.
+  생략하거나 null이면 정확히 `{"results": hits}`를 반환하고, 예산을 지정하면
+  `budget` 메타데이터를 더해 들어간 히트만 남깁니다.
+- CLI `mnemosyne search "query" --max-tokens N`은 플래그를 준 경우에만 출력 JSON에
+  같은 `budget` 객체를 더합니다(1~200000, 잘못된 값은 종료 코드 2). 플래그가 없으면
+  페이로드 키와 결과가 그대로입니다.
+- Hermes `birkin_memory_search`는 선택적 `max_tokens`(정수 또는 null,
+  1~200000)를 받습니다. 예산을 지정했을 때만 `budget`을 더하며, 생략하거나 null이면
+  기존 `{"success": true, "results": hits}` 모양 그대로입니다. JSON 스키마의
+  `additionalProperties: false`도 유지합니다.
+- Hermes의 기존 순위 기반 어휘 prefetch(관리 INDEX가 꺼져 있고 handoff
+  컨텍스트도 없을 때만)는 `VaultProvider(prefetch_max_tokens=N)` 또는 환경 변수
+  `MNEMOSYNE_PREFETCH_MAX_TOKENS=N`으로 따로 켭니다. 생성자 키워드가 우선하며,
+  잘못된 값(잘못된 환경 변수 문자열 포함)은 provider 생성 시 `ValueError`를 냅니다.
+  패킹이 히트를 생략하거나 예산을 넘는 1순위 히트를 통째로 반환하면 유효한 JSON
+  히트 뒤에 보이는 트레일러가 붙습니다:
+  `\n[recall budget: estimated_tokens=<used>, max_tokens=<budget>, omitted=<count>]`.
+  옵션이 없거나 모든 히트가 들어가면 prefetch 문자열은 바이트 단위로 그대로입니다.
+
+예산은 완전한 읽기에 적용되지 않습니다. 시작 번들, 상주·주제 INDEX 뷰, 등록이
+반환하는 INDEX, handoff prefetch는 예산과 무관하게 완전하며 자르지 않고 경고합니다.
+특히 Hermes `prefetch`는 `prefetch_max_tokens`가 설정되어도 관리 INDEX가 켜져
+있으면 완전한 `StartupReader` 번들을, handoff 컨텍스트가 있으면 완전한 handoff
+번들을 그대로 반환합니다. 예산이 있는 순위 뷰가 필요하면 검색에 `max_tokens`를
+주거나, 너무 큰 완전 번들은 호스트의 spill 처리를 쓰세요. 자세한 내용은
+[Hermes 회상 예산 안내](https://github.com/ashmoonori-afk/birkin-mnemosyne/blob/main/integrations/hermes/README.md#optional-recall-budget)를
+보세요.
+
+Python 호출자는 같은 순수 결정적 패커를 직접 쓸 수 있습니다:
+
+```python
+from birkin_mnemosyne.token_budget import canonical_json_tokens, pack_items
+
+packed = pack_items(hits, max_tokens=500, cost=canonical_json_tokens)
+print([hit["slug"] for hit in packed.items], packed.metadata())
+```
+
 ## 언어를 넘는 회상 재정렬(호스팅 모델, 키를 넣으면 켜짐)
 
 질문과 다른 언어로 쓴 노트도 찾아 줍니다. 판정 모델 키를 설정하면
@@ -692,6 +743,13 @@ AND 필터이며 `null`이나 `[]`는 필터를 켜지 않습니다. 설치·활
   검증합니다. Hermes README는 호스트가 초과 크기 회상을 언제 스필하는지도
   설명합니다.
 
+선택적인 [회상 토큰 예산](#회상-토큰-예산선택)은 Hermes에도 적용됩니다.
+`birkin_memory_search`는 `max_tokens`를 받고, 기존 순위 기반 prefetch는
+`prefetch_max_tokens` 또는 `MNEMOSYNE_PREFETCH_MAX_TOKENS`로 선택적으로 켭니다.
+완전한 INDEX와 handoff prefetch 번들에는 예산이 적용되지 않습니다. 자세한 내용은
+[Hermes 회상 예산 안내](https://github.com/ashmoonori-afk/birkin-mnemosyne/blob/main/integrations/hermes/README.md#optional-recall-budget)를
+보세요.
+
 ### 컨텍스트 비용(측정된 fixture)
 
 등록된 프로젝트 노트 하나와 기존 범위 handoff가 있는 전체 시작 JSON fixture에서
@@ -705,6 +763,72 @@ AND 필터이며 `null`이나 `[]`는 필터를 켜지 않습니다. 설치·활
 순위와 종류·언어·작성자별 5개 지표군이 라벨 적용 전후 정확히 같았고,
 원본 시험 자료의 해시도 같았습니다. 이는 이 고정 자료의 회귀 검증이며,
 임의의 개인 문서에서 회수율을 보장하는 수치는 아닙니다.
+
+## 근거·출처(provenance) 메타데이터 (계약만, 모델 없음)
+
+노트에는 주장이 어떻게 알려졌는지와 어떤 정확한 구절이 뒷받침하는지 선택적
+frontmatter로 적을 수 있습니다. 이번 릴리스는 계약을 정의하고 읽기만 합니다.
+provenance를 생성하지 않고 `write_note`도 바꾸지 않으며 모델, API 키, 네트워크
+호출을 쓰지 않습니다. 검증기는 형태·범위·해시·최소 근거 개수만 검사하며 주장이
+참인지 인용이 정확한지는 판단하지 않습니다. `source`는 제공된 값(노트 키, 제목,
+볼트 상대 경로 또는 다른 노트 식별자)으로만 기록되고 아직 노트로 해석되지 않습니다.
+
+| `basis` | 최소 근거 |
+|---|---|
+| `stated` | 없음 (필드가 없을 때의 기본값) |
+| `deduced` | 1개 이상 |
+| `induced` | 서로 다른 `source` 값 2개 이상에서 나온 2개 이상의 항목 |
+| `observation` | 2개 이상 (같은 source 반복 가능) |
+
+각 `evidence` 항목은 `source`(필수, 공백이 아닌 한 줄 노트 식별자, 최대 200자)와
+최소 하나의 위치 표시자만 허용합니다: `quote`(최대 1000자), `selector`(최대
+300자), `quote_sha256`(소문자 16진수 정확히 64자). `quote`와 `quote_sha256`이
+모두 있으면 해시는 앞뒤 공백을 뺀 UTF-8 인용문의 SHA-256과 같아야 합니다.
+`proof_count`는 디스크에서 선택이며 생략하면 근거 항목 수가 되고, 있으면 그 수와
+같아야 합니다. 파생 `basis`(`deduced`, `induced`, `observation`)에는 비어 있지
+않은 한 줄 `generated_by`와 ISO-8601 날짜/시각 `generated_at`(뒤의 `Z` 허용,
+문자열은 그대로 보관)이 필요합니다. `stated`에서는 둘 다 선택입니다. 알 수 없는
+최상위 frontmatter 필드는 무시합니다.
+
+```yaml
+basis: observation
+evidence:
+  - source: alpha-note
+    quote: "exact sentence"
+  - source: beta-note
+    selector: "## Decision"
+    quote_sha256: "<64 lowercase hex characters>"
+proof_count: 2
+generated_by: "manual-test"
+generated_at: "2026-12-24"
+```
+
+저장소의 frontmatter 파서는 위처럼 목록 항목의 첫 키를 두 칸, 이어지는 키를 네
+칸 들여쓰면 읽습니다. `read_provenance(meta)`는 관대한 판독기입니다. 필드가 없으면
+`basis: stated`, 빈 근거, `valid: true`로 읽고, 형식이 잘못된 메타데이터는 검색·
+목록·읽기를 실패시키지 않으며 `provenance_valid: false`로 표시합니다(오류 문자열은
+직접 API의 `errors`에만 있음). 근거와 맞지 않는 저장된 `proof_count` 대신 실제로
+받아들인 근거 항목 수를 보고합니다. `validate_provenance`는 엄격한 정규화기로
+`EvidenceError`를 던지고, `format_provenance`는 파일을 건드리지 않고 나중 작성자가
+쓸 검증된 필드 줄을 렌더링합니다. Python API와 지연 패키지 내보내기는
+`birkin_mnemosyne.evidence`의 `BASIS_VALUES`, `EvidenceError`,
+`validate_provenance`, `read_provenance`, `format_provenance`,
+`provenance_fields`, `provenance_fields_from_text`, `declared_provenance_fields`입니다.
+마지막 세 함수는 구문 분석된 메타데이터, 노트 전체 텍스트, 또는 provenance를 선언한
+텍스트에서만 평면 읽기 표면을 만듭니다. provenance
+키를 선언했지만 해석할 수 없는 헤더는 필드가 없는 노트로 보지 않고 잘못된 것으로
+보고합니다. 쓰기 시 provenance 생성과 source 해석은 다음 단계에 남겨 둡니다.
+
+읽기 표면은 같은 평면 형태를 씁니다. MCP `memory_search` 결과, `memory_get_note`,
+CLI `mnemosyne search`·`show`, Hermes `birkin_memory_search`·
+`birkin_memory_get_note`·레거시 프리페치 결과는 `basis`, `evidence`,
+`proof_count`, `generated_by`, `generated_at`, `provenance_valid`를 담습니다.
+`memory_list`와 `mnemosyne list` 항목은 가벼운 `basis`, `proof_count`,
+`provenance_valid`만 담습니다. 검색·프리페치 결과와 목록 항목에는 노트가 provenance를
+선언했을 때만 이 필드가 붙어 다른 노트는 컨텍스트를 더 쓰지 않으며, get-note와
+`show`는 항상 기본값까지 표시합니다. `memory_remember`는 그대로입니다. 손으로 쓴 노트에
+덧붙이거나 교체해도 provenance 블록은 그대로 보존됩니다. provenance는 토큰화되지
+않고 순위를 바꾸지 않으며, 읽기는 기존 동작 외에 새 쓰기를 하지 않습니다.
 
 ## 프로젝트·태스크별 세션 기억 (0.7.0)
 

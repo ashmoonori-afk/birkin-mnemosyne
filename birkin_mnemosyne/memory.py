@@ -33,6 +33,7 @@ from .mnemosyne import (IDENTITY_ZONE, MAX_ZONES, TYPE_ZONE,
                         WIKILINK_RE, Mnemosyne, expansion_weights,
                         normalize_zone)
 from .atomic import atomic_write_bytes
+from .evidence import declared_provenance_fields
 from .vault_paths import archived_zone, checked_note_path, hidden_or_cache
 from .mnemosyne import slug as _slug
 from .mnemosyne import STEM_MARK as _STEM_MARK
@@ -330,10 +331,11 @@ class VaultMemory:
         for h in self.dex.search(query, limit=limit, expansions=expansions,
                                  labels=labels):
             body = h["summary"]
+            text = ""
             try:
-                _, parsed = frontmatter.parse(
-                    (self.vault / h["rel"]).read_text(encoding="utf-8",
-                                                      errors="replace"))
+                text = (self.vault / h["rel"]).read_text(encoding="utf-8",
+                                                         errors="replace")
+                _, parsed = frontmatter.parse(text)
                 body = parsed or body
             except OSError:
                 pass
@@ -343,7 +345,8 @@ class VaultMemory:
                         "snippet": _snippet(body, terms),
                         "zone": h["zone"] or "inbox",
                         "related": [_slug(t) for t in h["links"][:3]],
-                        "labels": h.get("labels", [])})
+                        "labels": h.get("labels", []),
+                        **declared_provenance_fields(text)})
         return out
 
     def neighbors(self, title: str) -> list[str]:

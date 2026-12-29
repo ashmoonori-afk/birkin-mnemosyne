@@ -209,6 +209,60 @@ that saw only the question moved paraphrase MRR from 0.204 to 0.981 and
 upper bound: see
 [Search-time query expansion](https://github.com/ashmoonori-afk/birkin-mnemosyne/blob/main/benchmarks/retrieval/RESULTS.md#latest-main-replay-2026-10-11).
 
+### Recall token budget (optional)
+
+Ranked recall can carry an optional deterministic token budget. It is off by
+default: without `max_tokens`, every surface returns exactly the same payload
+and ordering as before. The estimate is the repository's declared
+`ceil(UTF-8 bytes / 4)` over each complete returned hit's canonical JSON
+(sorted keys, compact separators, UTF-8), metadata included rather than only
+its snippet. It is a conservative byte-based estimate, not a model tokenizer.
+Rank order is preserved and every returned hit stays whole: a hit that does not
+fit the remaining budget is skipped so a smaller later hit can still be
+included; if no hit fits, the top-ranked hit is returned whole and marked
+`over_budget`. `budget` metadata reports `max_tokens`, `used_tokens`,
+`omitted`, `truncated` (`omitted > 0`), `over_budget`
+(`used_tokens > max_tokens`) and `estimator` (`ceil(UTF-8 bytes / 4)`).
+
+- MCP `memory_search` accepts optional `max_tokens` (strict integer
+  1-200000). Omitted or null returns exactly `{"results": hits}`; a set budget
+  adds `budget` metadata and keeps only the packed hits.
+- CLI `mnemosyne search "query" --max-tokens N` adds the same `budget` object
+  to its printed JSON only when the flag is set (1-200000; invalid values exit
+  2). Without it the payload keys and results are unchanged.
+- Hermes `birkin_memory_search` accepts optional `max_tokens` (integer or
+  null, 1-200000). It adds `budget` only when set; omitted or null returns the
+  unchanged `{"success": true, "results": hits}` shape. The JSON schema keeps
+  `additionalProperties: false`.
+- The legacy Hermes ranked lexical prefetch (only when no managed INDEX is
+  enabled and no handoff context exists) opts in separately with
+  `VaultProvider(prefetch_max_tokens=N)` or the environment variable
+  `MNEMOSYNE_PREFETCH_MAX_TOKENS=N`. The constructor keyword takes precedence,
+  and invalid values (including invalid environment text) raise `ValueError`
+  when the provider is constructed. When packing omits hits or returns an
+  over-budget top hit, a visible trailer follows the valid JSON hits:
+  `\n[recall budget: estimated_tokens=<used>, max_tokens=<budget>, omitted=<count>]`.
+  Unset, or when every hit fits, the prefetched string is byte-for-byte
+  unchanged.
+
+The budget never applies to complete reads. Startup bundles, resident or topic
+INDEX views, the INDEX returned by registration, and handoff prefetch remain
+complete and warn rather than truncate. In particular, Hermes `prefetch` keeps
+the complete `StartupReader` bundle when a managed INDEX is enabled and the
+complete handoff bundle when handoff context exists, even if
+`prefetch_max_tokens` is set. For a bounded ranked view use `max_tokens` on
+search, or rely on the host's spill handling for oversized complete bundles.
+See the [Hermes recall budget details](https://github.com/ashmoonori-afk/birkin-mnemosyne/blob/main/integrations/hermes/README.md#optional-recall-budget).
+
+For Python callers, the same pure deterministic packer is available directly:
+
+```python
+from birkin_mnemosyne.token_budget import canonical_json_tokens, pack_items
+
+packed = pack_items(hits, max_tokens=500, cost=canonical_json_tokens)
+print([hit["slug"] for hit in packed.items], packed.metadata())
+```
+
 ## Cross-language recall reranking (hosted, on when you set a key)
 
 Recall can find notes written in another language than the question. When you
@@ -728,6 +782,12 @@ Since 0.9.1 the Hermes provider can do more:
   still reread and verified. The Hermes README also documents when the host
   spills oversized recall.
 
+The optional [recall token budget](#recall-token-budget-optional) also covers
+Hermes: `birkin_memory_search` accepts `max_tokens`, and legacy ranked prefetch
+can opt in with `prefetch_max_tokens` or `MNEMOSYNE_PREFETCH_MAX_TOKENS`.
+Complete INDEX and handoff prefetch bundles are never budgeted; see the
+[Hermes recall budget details](https://github.com/ashmoonori-afk/birkin-mnemosyne/blob/main/integrations/hermes/README.md#optional-recall-budget).
+
 ### Context cost (measured fixture)
 
 On a representative synthetic fixture — a full startup JSON with one
@@ -746,6 +806,81 @@ families. Every rank and metric matches the unlabeled baseline exactly, and
 the frozen corpus, query and expansion fixture hashes are unchanged. This
 is a regression check on that fixed corpus, not a recall guarantee for
 arbitrary private documents.
+
+## Evidence and provenance metadata (contract only, zero model)
+
+Notes can carry optional frontmatter saying how a claim is known and which
+exact passages support it. This release defines and reads the contract only:
+nothing generates provenance, `write_note` is unchanged, and no model, API key
+or network call is involved. Validation checks shape, bounds, hashes and
+minimum support counts, never whether a claim is true or a quote is accurate.
+`source` is recorded as provided (a note key, title, vault-relative path or
+other note identifier); it is not resolved to a note yet.
+
+| `basis` | minimum evidence |
+|---|---|
+| `stated` | none (the default when the fields are absent) |
+| `deduced` | at least 1 item |
+| `induced` | at least 2 items from at least 2 distinct `source` values |
+| `observation` | at least 2 items (sources may repeat) |
+
+Each `evidence` item allows only `source` (required, non-empty one-line note
+identifier, at most 200 characters) plus at least one locator: `quote`
+(at most 1000 characters), `selector` (at most 300) or `quote_sha256`
+(exactly 64 lowercase hex characters). When both `quote` and `quote_sha256`
+are present, the hash must equal SHA-256 of the trimmed UTF-8 quote.
+`proof_count` is optional on disk, defaults to the number of evidence items
+and must match it when present. A derived basis (`deduced`, `induced`,
+`observation`) also requires non-empty single-line `generated_by` and an
+ISO-8601 `generated_at` date or datetime (a trailing `Z` is accepted; the
+string is kept as given); both are optional for `stated`. Unknown top-level
+frontmatter fields are ignored.
+
+```yaml
+basis: observation
+evidence:
+  - source: alpha-note
+    quote: "exact sentence"
+  - source: beta-note
+    selector: "## Decision"
+    quote_sha256: "<64 lowercase hex characters>"
+proof_count: 2
+generated_by: "manual-test"
+generated_at: "2026-12-24"
+```
+
+The repository's frontmatter parser reads this when each list item's first key
+is at two spaces and its continuation keys are at four spaces, as above.
+`read_provenance(meta)` is the tolerant reader: absent fields read as
+`basis: stated` with empty evidence, `valid: true`; malformed metadata never
+fails a search, list or read and surfaces `provenance_valid: false` (error
+strings stay in the direct API's `errors`). It reports the accepted evidence
+count, never a stored `proof_count` that disagrees with the evidence.
+`validate_provenance` is the strict normaliser and raises `EvidenceError`;
+`format_provenance` renders validated field lines for a future writer without
+touching files. The Python API and lazy package exports are `BASIS_VALUES`,
+`EvidenceError`, `validate_provenance`, `read_provenance`,
+`format_provenance`, `provenance_fields`, `provenance_fields_from_text` and
+`declared_provenance_fields` in `birkin_mnemosyne.evidence`. The last three build
+the flat read-surface payload from parsed metadata, from a note's full text, or
+from the text only when it declares provenance; a header that declares
+provenance keys but cannot be parsed is reported invalid rather than mistaken
+for absent metadata.
+Generating provenance on write and resolving sources belong to a later phase.
+
+Read surfaces use one flat shape. MCP `memory_search` hits,
+`memory_get_note`, CLI `mnemosyne search` and `show`, and Hermes
+`birkin_memory_search`, `birkin_memory_get_note` and legacy prefetch hits
+carry `basis`, `evidence`, `proof_count`, `generated_by`, `generated_at` and
+`provenance_valid`. `memory_list` entries and `mnemosyne list` entries carry
+the lightweight `basis`, `proof_count` and `provenance_valid`. Search hits,
+prefetch hits and list entries carry these fields only when the note declares
+provenance, so other notes cost no extra context; get-note and `show` always
+spell them out.
+`memory_remember` is unchanged. Appending to or replacing a hand-written note
+keeps its provenance block verbatim. Provenance is not tokenized and does not
+alter ranking, and reading a note never adds writes beyond the existing
+behavior.
 
 ## Scoped session handoffs (0.7.0)
 
