@@ -77,21 +77,62 @@ def test_default_repeats_the_original_prefetch_bytes(provider, tmp_path):
     assert provider.prefetch("quartz") == provider.prefetch("quartz") == expected
 
 
-def test_skip_uses_the_whole_note_across_queries(skipping, tmp_path):
+def test_skip_tracks_each_returned_snippet_across_queries(skipping, tmp_path):
     note = vault_home(tmp_path) / "rule.md"
     text = "Quartz. " + "detail " * 60 + "Zirconium red."
     note.write_text(text, encoding="utf-8")
     first = skipping.prefetch("quartz")
     assert "Quartz" in first and "Zirconium" not in first
     assert skipping.prefetch("quartz") == ""
+    assert "Zirconium red." in skipping.prefetch("zirconium")
+    assert skipping.prefetch("quartz") == ""
     assert skipping.prefetch("zirconium") == ""
+
+
+def test_skip_recognizes_the_same_snippet_for_different_queries(skipping, tmp_path):
+    (vault_home(tmp_path) / "rule.md").write_text("Quartz and Zirconium.", encoding="utf-8")
+    assert "Quartz and Zirconium." in skipping.prefetch("quartz")
+    assert skipping.prefetch("zirconium") == ""
+
+
+def test_note_revision_resets_all_sent_snippets(skipping, tmp_path):
+    note = vault_home(tmp_path) / "rule.md"
+    text = "Quartz. " + "detail " * 60 + "Zirconium red."
+    note.write_text(text, encoding="utf-8")
+    first = skipping.prefetch("quartz")
+    assert "Zirconium red." in skipping.prefetch("zirconium")
 
     # Same size, mtime and returned snippet, but an edit outside that snippet.
     before = note.stat()
     note.write_text(text.replace("red", "tan"), encoding="utf-8")
     os.utime(note, ns=(before.st_atime_ns, before.st_mtime_ns))
+    assert "Zirconium tan." in skipping.prefetch("zirconium")
     assert skipping.prefetch("quartz") == first
     assert skipping.prefetch("quartz") == ""
+    assert skipping.prefetch("zirconium") == ""
+
+
+def test_budget_omission_keeps_unseen_snippets_eligible(tmp_path):
+    instance = module.VaultProvider(prefetch_skip_repeats=True, prefetch_max_tokens=1)
+    instance.initialize("test-session", hermes_home=str(tmp_path))
+    try:
+        paths = {"left.md", "right.md"}
+        for name in paths:
+            (vault_home(tmp_path) / name).write_text(
+                "Quartz. " + "detail " * 60 + "Zirconium red.", encoding="utf-8")
+        for query, fact in (("quartz", "Quartz."), ("zirconium", "Zirconium red.")):
+            # Neither hit fits: only the first remaining hit is returned each turn.
+            sent = set()
+            for omitted in (1, 0):
+                payload = instance.prefetch(query)
+                assert f"omitted={omitted}]" in payload
+                hit, = json.loads(payload.split("\n")[1])
+                assert fact in hit["snippet"]
+                sent.add(hit["path"])
+            assert sent == paths
+            assert instance.prefetch(query) == ""
+    finally:
+        instance.shutdown()
 
 
 def test_skip_leaves_sent_hits_out_and_search_alone(skipping, tmp_path):

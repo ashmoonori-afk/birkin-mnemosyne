@@ -257,21 +257,25 @@ mirror those files, rewrite their configuration, or automatically save entire
 conversations. Model-directed writes are accepted only in a primary agent
 context, not subagents, cron, or flush contexts.
 
-### Skip repeated notes in ranked prefetch
+### Skip repeated snippets in ranked prefetch
 
 This option is off by default. Set `MNEMOSYNE_PREFETCH_SKIP_REPEATS=1` or use
 `VaultProvider(prefetch_skip_repeats=True)`. The constructor keyword wins.
 At construction the environment accepts only `1`, `0`, `true` or `false`
 (case insensitive). Other values raise `ValueError`.
 
-Ranked lexical prefetch skips a note it already sent at the same path until
-the full note text changes. Lower-ranked notes do not take its place, so a
-turn can carry fewer hits, or an empty string when nothing is new. Hits
-omitted by the token budget stay eligible. Compression, a session switch, session end or initialization
-clears the history, so notes are sent again afterwards. A host that drops old
-messages without calling `on_pre_compress` can lose a note that is then not
-sent again until it changes: leave the option off there. Complete INDEX and
-handoff bundles and `birkin_memory_search` are unchanged.
+Ranked lexical prefetch tracks the exact snippets it has returned for each
+note path. Two queries that select the same snippet share one history entry.
+A query that selects a different passage can still return it. Changing any
+part of the file resets the history for that path.
+
+Only snippets included in the returned payload count. Hits omitted by the
+token budget stay eligible. Lower-ranked notes do not replace skipped hits,
+so a turn can carry fewer hits or an empty string when nothing is new.
+Compression, a session switch, session end or initialization clears the
+history. Leave the option off if the host drops old messages without calling
+`on_pre_compress`, since an earlier snippet may no longer be in context.
+Complete INDEX and handoff bundles and `birkin_memory_search` are unchanged.
 
 ## Labels
 
