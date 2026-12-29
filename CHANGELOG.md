@@ -11,6 +11,8 @@
   Notes without a source are listed in `refused` (exit 1) unless a default
   source is given. A missing vault, invalid default source, non-empty
   destination (`StoreNotEmpty`) or store error exits 2 with a stderr message.
+  A destination inside the vault, or a SQLite database of another program, is
+  refused before anything is written.
 - CLI `mnemosyne store stats DATABASE`, `mnemosyne store outbox DATABASE
   [--after N] [--limit N]` and `mnemosyne store search DATABASE QUERY
   [--limit N]` expose store counts, committed outbox facts and ranked lexical

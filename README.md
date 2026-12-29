@@ -1514,7 +1514,8 @@ writes a new SQLite file; `stats`, `outbox` and `search` only read.
 
 ```bash
 mnemosyne store migrate my_vault org/memory.db
-mnemosyne store migrate my_vault org/memory.db --default-source run-42:person:ana:org
+# or, to move the notes without a source too:
+mnemosyne store migrate my_vault org/memory-all.db --default-source run-42:person:ana:org
 mnemosyne store stats org/memory.db
 mnemosyne store outbox org/memory.db --after 0 --limit 100
 mnemosyne store search org/memory.db "ingress dns" --limit 8
@@ -1537,8 +1538,9 @@ supplies a source for those notes only. The first colon-separated field is
 `person:ana` is one field); all three must be non-empty, and `RUN` and `SCOPE`
 cannot contain a colon. A missing vault (`no vault at ...`), invalid
 `--default-source`, a non-empty destination (`E_STORE_NOT_EMPTY`), another
-open writer (`E_STORE_LOCKED`), or an unreadable destination exits 2 with a
-clear stderr message. An existing initialized store with no memories can be
+open writer (`E_STORE_LOCKED`), a destination inside the vault, a database of
+another program, or an unreadable destination exits 2 with a clear stderr
+message. An existing initialized store with no memories can be
 migrated into; a store that already holds memories is refused without changing
 them.
 

@@ -506,3 +506,47 @@ def test_existing_cli_commands_and_help_still_work(tmp_path: Path) -> None:
     assert [hit["slug"] for hit in _json(found)["results"]] == ["vault-note"]
     listed = _json(run_cli("list", "--vault", str(vault), cwd=tmp_path))
     assert [note["slug"] for note in listed["notes"]] == ["vault-note"]
+
+
+def test_cli_migrate_refuses_a_destination_inside_the_vault(
+        tmp_path: Path) -> None:
+    vault = _seeded_vault(tmp_path)
+    (vault / "draft.md").touch()
+    before = _snapshot(vault)
+
+    result = run_cli("store", "migrate", str(vault), str(vault / "draft.md"),
+                     cwd=tmp_path)
+
+    assert result.returncode == 2
+    assert b"inside the vault" in result.stderr
+    assert _snapshot(vault) == before
+
+
+def test_cli_migrate_leaves_a_foreign_database_unchanged(tmp_path: Path) -> None:
+    vault = _seeded_vault(tmp_path)
+    foreign = tmp_path / "invoices.db"
+    _execute(foreign, "CREATE TABLE invoices (id INTEGER)")
+    before = foreign.read_bytes()
+
+    result = run_cli("store", "migrate", str(vault), str(foreign), cwd=tmp_path)
+
+    assert result.returncode == 2
+    assert b"another program" in result.stderr
+    assert foreign.read_bytes() == before
+
+
+@pytest.mark.parametrize("arguments", [
+    ("migrate", "", "out.db"),
+    ("outbox", "memory.db", "--after", str(2**63)),
+    ("outbox", "memory.db", "--limit", str(2**63)),
+])
+def test_cli_rejects_values_that_name_nothing(
+        tmp_path: Path, arguments: tuple[str, ...]) -> None:
+    with SqliteStore(tmp_path / "memory.db"):
+        pass
+
+    result = run_cli("store", *arguments, cwd=tmp_path)
+
+    assert result.returncode == 2
+    assert b"Traceback" not in result.stderr
+    assert not (tmp_path / "out.db").exists()

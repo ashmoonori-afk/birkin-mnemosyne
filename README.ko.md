@@ -1455,7 +1455,8 @@ SQLite 저장소와 볼트에서 옮긴 SQLite 저장소 모두 볼트와 같은
 
 ```bash
 mnemosyne store migrate my_vault org/memory.db
-mnemosyne store migrate my_vault org/memory.db --default-source run-42:person:ana:org
+# 출처가 없는 노트까지 옮기려면:
+mnemosyne store migrate my_vault org/memory-all.db --default-source run-42:person:ana:org
 mnemosyne store stats org/memory.db
 mnemosyne store outbox org/memory.db --after 0 --limit 100
 mnemosyne store search org/memory.db "ingress dns" --limit 8
@@ -1478,6 +1479,7 @@ mnemosyne store search org/memory.db "ingress dns" --limit 8
 `RUN`과 `SCOPE`에는 콜론을 넣을 수 없어요. 볼트가 없거나(`no vault at ...`),
 `--default-source`가 잘못됐거나, 목적지에 이미 기억이 있거나
 (`E_STORE_NOT_EMPTY`), 다른 작성자가 열려 있거나(`E_STORE_LOCKED`),
+목적지가 볼트 안에 있거나, 다른 프로그램의 데이터베이스이거나,
 목적지를 읽을 수 없으면 stderr에 분명한 메시지를 쓰고 종료 코드 2로 끝나요.
 기억이 없는 초기화된 저장소에는 이전할 수 있고, 이미 기억이 있는 저장소는
 내용을 바꾸지 않고 거절해요.

@@ -543,6 +543,12 @@ class SqliteStore:
 
     def _open_schema(self) -> None:
         db = self._db
+        # Checked before the journal mode, which SQLite writes into the file.
+        tables = {name for (name,) in db.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table'")}
+        if tables and not {"meta", "memories", "outbox"} <= tables:
+            raise StoreError(f"{self.path} is a SQLite database of another "
+                             "program; nothing was changed")
         mode = db.execute("PRAGMA journal_mode=WAL").fetchone()[0]
         if str(mode).lower() != "wal":
             raise StoreError(f"{self.path}: WAL journal unavailable ({mode})")
@@ -952,11 +958,15 @@ def migrate(files_dir: Path | str, sqlite_path: Path | str, *,
     written by :meth:`Source.entry`; a note without one takes
     ``default_source``, or is left behind and listed in ``refused``. Each
     moved memory stages one ``remember`` fact marked ``"via": "migrate"``.
-    The vault is not changed. A note that cannot be read, or that appears
-    meanwhile, stops the migration with :class:`StoreError`."""
+    The vault is not changed: a ``sqlite_path`` inside it is refused. A note
+    that cannot be read, or that appears meanwhile, stops the migration with
+    :class:`StoreError`."""
     vault = Path(files_dir)
     if not vault.is_dir():
         raise FileNotFoundError(f"no vault at {vault}")
+    if Path(sqlite_path).resolve().is_relative_to(vault.resolve()):
+        raise StoreError(f"{sqlite_path} is inside the vault; "
+                         "choose a destination outside it")
     with SqliteStore(sqlite_path) as store:
         return store._import(vault, default_source, _utc(now))
 

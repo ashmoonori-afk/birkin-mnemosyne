@@ -45,6 +45,7 @@ REFUSED_EXIT = 1
 OUTBOX_LIMIT = 100
 STORE_SEARCH_LIMIT = 8
 STORE_SEARCH_LIMIT_MAX = 50
+SQLITE_INTEGER_MAX = 2**63 - 1
 
 
 def add_store_parser(
@@ -136,6 +137,8 @@ def _default_source(raw: str, parser: argparse.ArgumentParser) -> Source:
 def _migrate(args: Any, parser: argparse.ArgumentParser) -> int:
     source = (_default_source(args.default_source, parser)
               if args.default_source is not None else None)
+    if not args.store_vault:
+        parser.error("VAULT must not be empty")
     vault = _path(args.store_vault)
     database = _path(args.database)
     try:
@@ -159,6 +162,8 @@ def _outbox(args: Any, parser: argparse.ArgumentParser) -> int:
         parser.error("--after must be 0 or more")
     if args.limit < 1:
         parser.error("--limit must be 1 or more")
+    if max(args.after, args.limit) > SQLITE_INTEGER_MAX:
+        parser.error(f"--after and --limit must be at most {SQLITE_INTEGER_MAX}")
     with ReadOnlySqliteStore(_path(args.database)) as reader:
         facts = reader.outbox(after=args.after, limit=args.limit)
     print(json.dumps([
