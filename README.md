@@ -800,9 +800,10 @@ count, never a stored `proof_count` that disagrees with the evidence.
 `format_provenance` renders validated field lines for a future writer without
 touching files. The Python API and lazy package exports are `BASIS_VALUES`,
 `EvidenceError`, `validate_provenance`, `read_provenance`,
-`format_provenance`, `provenance_fields` and `provenance_fields_from_text` in
-`birkin_mnemosyne.evidence`. The last two build the flat read-surface payload
-from parsed metadata or from a note's full text; a header that declares
+`format_provenance`, `provenance_fields`, `provenance_fields_from_text` and
+`declared_provenance_fields` in `birkin_mnemosyne.evidence`. The last three build
+the flat read-surface payload from parsed metadata, from a note's full text, or
+from the text only when it declares provenance; a header that declares
 provenance keys but cannot be parsed is reported invalid rather than mistaken
 for absent metadata.
 Generating provenance on write and resolving sources belong to a later phase.
@@ -812,7 +813,10 @@ Read surfaces use one flat shape. MCP `memory_search` hits,
 `birkin_memory_search`, `birkin_memory_get_note` and legacy prefetch hits
 carry `basis`, `evidence`, `proof_count`, `generated_by`, `generated_at` and
 `provenance_valid`. `memory_list` entries and `mnemosyne list` entries carry
-the lightweight `basis`, `proof_count` and `provenance_valid`.
+the lightweight `basis`, `proof_count` and `provenance_valid`. Search hits,
+prefetch hits and list entries carry these fields only when the note declares
+provenance, so other notes cost no extra context; get-note and `show` always
+spell them out.
 `memory_remember` is unchanged. Appending to or replacing a hand-written note
 keeps its provenance block verbatim. Provenance is not tokenized and does not
 alter ranking, and reading a note never adds writes beyond the existing

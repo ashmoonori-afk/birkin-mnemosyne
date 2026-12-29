@@ -43,6 +43,9 @@ Public API
     The same flat payload from a note's full Markdown text; a header that
     declares provenance keys but cannot be parsed is reported invalid rather
     than mistaken for absent metadata.
+``declared_provenance_fields(text, full=True)``
+    That payload for search hits and list entries: empty when the note's
+    header declares no provenance key.
 
 Frontmatter shape
 -----------------
@@ -434,6 +437,21 @@ def provenance_fields_from_text(text: str, *, full: bool = True) -> dict[str, An
             {"basis": "stated", "evidence": "unreadable provenance header"},
             full=full)
     return provenance_fields(meta, full=full)
+
+
+def declared_provenance_fields(text: str, *, full: bool = True) -> dict[str, Any]:
+    """Provenance payload for a search hit or list entry; ``{}`` when absent.
+
+    Hits and entries are paid for in context tokens, so a note whose header
+    declares no provenance key adds nothing. Single-note reads use
+    :func:`provenance_fields_from_text`, which spells the defaults out.
+    """
+    from . import frontmatter
+
+    header, _ = frontmatter.split_frontmatter(text)
+    if not _PROVENANCE_KEY_RE.search(header):
+        return {}
+    return provenance_fields_from_text(text, full=full)
 
 
 def _yaml_str(value: str) -> str:

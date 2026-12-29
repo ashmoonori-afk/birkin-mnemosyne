@@ -755,8 +755,9 @@ generated_at: "2026-12-24"
 쓸 검증된 필드 줄을 렌더링합니다. Python API와 지연 패키지 내보내기는
 `birkin_mnemosyne.evidence`의 `BASIS_VALUES`, `EvidenceError`,
 `validate_provenance`, `read_provenance`, `format_provenance`,
-`provenance_fields`, `provenance_fields_from_text`입니다. 마지막 두 함수는 구문
-분석된 메타데이터 또는 노트 전체 텍스트에서 평면 읽기 표면을 만듭니다. provenance
+`provenance_fields`, `provenance_fields_from_text`, `declared_provenance_fields`입니다.
+마지막 세 함수는 구문 분석된 메타데이터, 노트 전체 텍스트, 또는 provenance를 선언한
+텍스트에서만 평면 읽기 표면을 만듭니다. provenance
 키를 선언했지만 해석할 수 없는 헤더는 필드가 없는 노트로 보지 않고 잘못된 것으로
 보고합니다. 쓰기 시 provenance 생성과 source 해석은 다음 단계에 남겨 둡니다.
 
@@ -765,7 +766,9 @@ CLI `mnemosyne search`·`show`, Hermes `birkin_memory_search`·
 `birkin_memory_get_note`·레거시 프리페치 결과는 `basis`, `evidence`,
 `proof_count`, `generated_by`, `generated_at`, `provenance_valid`를 담습니다.
 `memory_list`와 `mnemosyne list` 항목은 가벼운 `basis`, `proof_count`,
-`provenance_valid`만 담습니다. `memory_remember`는 그대로입니다. 손으로 쓴 노트에
+`provenance_valid`만 담습니다. 검색·프리페치 결과와 목록 항목에는 노트가 provenance를
+선언했을 때만 이 필드가 붙어 다른 노트는 컨텍스트를 더 쓰지 않으며, get-note와
+`show`는 항상 기본값까지 표시합니다. `memory_remember`는 그대로입니다. 손으로 쓴 노트에
 덧붙이거나 교체해도 provenance 블록은 그대로 보존됩니다. provenance는 토큰화되지
 않고 순위를 바꾸지 않으며, 읽기는 기존 동작 외에 새 쓰기를 하지 않습니다.
 

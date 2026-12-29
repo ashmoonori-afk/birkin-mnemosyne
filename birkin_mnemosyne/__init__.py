@@ -107,6 +107,7 @@ _EXPORTS = {
     "format_provenance": "birkin_mnemosyne.evidence",
     "provenance_fields": "birkin_mnemosyne.evidence",
     "provenance_fields_from_text": "birkin_mnemosyne.evidence",
+    "declared_provenance_fields": "birkin_mnemosyne.evidence",
     "MemoryStore": "birkin_mnemosyne.store",
     "FileStore": "birkin_mnemosyne.store",
     "SqliteStore": "birkin_mnemosyne.store",

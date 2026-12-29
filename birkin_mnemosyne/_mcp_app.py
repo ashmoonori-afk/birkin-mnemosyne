@@ -27,7 +27,7 @@ from .consolidation import Answer, Choice, Consolidation, NoteSnapshot, RetireCh
 from .curation import evaluate_plan
 from .curation_contract import PLAN_VERSION, CurationOutcome
 from .curation_prompt import build_plan_prompt, mechanical_catalog
-from .evidence import provenance_fields_from_text
+from .evidence import declared_provenance_fields, provenance_fields_from_text
 from .handoff_context import scope_from_defaults
 from .handoff_records import HandoffError
 from .identity_reader import IdentityReader, IdentityReadError
@@ -336,7 +336,7 @@ def create_server(vault: Path, *, evidence_required: bool = False,
                 "labels": h.get("labels", []),
                 "snippet": _snippet(body, terms),
                 "related": [slug(t) for t in h["links"][:3]],
-                **provenance_fields_from_text(text),
+                **declared_provenance_fields(text),
             })
         return {"results": results}
 
@@ -421,7 +421,7 @@ def create_server(vault: Path, *, evidence_required: bool = False,
         notes.sort(key=lambda n: (n["updated"], n["slug"]), reverse=True)
         page = notes[offset:offset + limit]
         for note in page:
-            note.update(provenance_fields_from_text(
+            note.update(declared_provenance_fields(
                 _quiet_note_text(vault, rels[note["slug"]]), full=False))
         return {"total": len(notes), "offset": offset,
                 "label_counts": label_counts,

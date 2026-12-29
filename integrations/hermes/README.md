@@ -66,7 +66,8 @@ primary agent context.
   before. Hits also carry `slug`, `path`, `type`, `polarity`, `created` and
   `updated`, plus the provenance fields `basis`, `evidence`, `proof_count`,
   `generated_by`, `generated_at` and `provenance_valid`. Legacy prefetch hits
-  (when no handoff/INDEX bundle applies) carry the same fields.
+  (when no handoff/INDEX bundle applies) carry the same fields. Both add them
+  only for a note that declares provenance.
 - `birkin_memory_get_note`: read the full body of a selected `title` and its
   current `version`, zone, type, polarity, labels, dates, tags, links, sources
   and expiry, plus `basis`, `evidence`, `proof_count`, `generated_by`,
@@ -260,7 +261,8 @@ Returned fields, flat and identical by name to the MCP and CLI read surfaces:
   `provenance_valid`.
 - `birkin_memory_get_note` returns the same six fields beside its existing
   metadata. Reading a note still counts as a use; search and prefetch do not.
-- Notes without provenance fields read as `basis: "stated"`, `evidence: []`,
+- Notes without provenance fields add nothing to search and prefetch hits.
+  `birkin_memory_get_note` reads them as `basis: "stated"`, `evidence: []`,
   `proof_count: 0`, `generated_by: null`, `generated_at: null` and
   `provenance_valid: true`. Existing notes keep their ranking.
 - Malformed provenance never fails a search, prefetch or get: the note is

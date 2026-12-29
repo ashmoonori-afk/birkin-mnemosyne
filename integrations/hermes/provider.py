@@ -420,14 +420,6 @@ class VaultProvider:
         for hit in results:
             key = hit["title"]
             entry = entries.get(key, {})
-            text = ""
-            rel = entry.get("rel")
-            if rel:
-                try:
-                    text = (memory.vault / rel).read_text(
-                        encoding="utf-8", errors="replace")
-                except OSError:
-                    text = ""
             enriched.append({
                 **hit,
                 "slug": key,
@@ -436,7 +428,6 @@ class VaultProvider:
                 "polarity": entry.get("polarity", "positive"),
                 "created": entry.get("created", ""),
                 "updated": entry.get("updated", ""),
-                **provenance_fields_from_text(text),
             })
         return enriched
 

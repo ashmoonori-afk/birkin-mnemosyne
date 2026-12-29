@@ -957,7 +957,7 @@ def test_mcp_search_get_and_list_expose_provenance(tmp_path: Path) -> None:
     assert set(hits) == {"team-preference", "legacy-note", "malformed-note"}
     assert _fields(hits["team-preference"], set(OBSERVATION_FIELDS)) == \
         OBSERVATION_FIELDS
-    assert _fields(hits["legacy-note"], set(LEGACY_FIELDS)) == LEGACY_FIELDS
+    assert not set(LEGACY_FIELDS) & set(hits["legacy-note"])
     assert _fields(hits["malformed-note"], set(MALFORMED_FIELDS)) == \
         MALFORMED_FIELDS
 
@@ -976,9 +976,7 @@ def test_mcp_search_get_and_list_expose_provenance(tmp_path: Path) -> None:
     assert _fields(entries["team-preference"], {"basis", "proof_count",
                                                "provenance_valid"}) == {
         "basis": "observation", "proof_count": 2, "provenance_valid": True}
-    assert _fields(entries["legacy-note"], {"basis", "proof_count",
-                                           "provenance_valid"}) == {
-        "basis": "stated", "proof_count": 0, "provenance_valid": True}
+    assert not set(LEGACY_FIELDS) & set(entries["legacy-note"])
     assert _fields(entries["malformed-note"], {"basis", "proof_count",
                                               "provenance_valid"}) == {
         "basis": "rumour", "proof_count": 0, "provenance_valid": False}
@@ -1000,7 +998,7 @@ def test_cli_search_list_and_show_expose_provenance(tmp_path: Path) -> None:
     assert set(hits) == {"team-preference", "legacy-note", "malformed-note"}
     assert _fields(hits["team-preference"], set(OBSERVATION_FIELDS)) == \
         OBSERVATION_FIELDS
-    assert _fields(hits["legacy-note"], set(LEGACY_FIELDS)) == LEGACY_FIELDS
+    assert not set(LEGACY_FIELDS) & set(hits["legacy-note"])
     assert _fields(hits["malformed-note"], set(MALFORMED_FIELDS)) == \
         MALFORMED_FIELDS
 
@@ -1012,9 +1010,7 @@ def test_cli_search_list_and_show_expose_provenance(tmp_path: Path) -> None:
     assert _fields(entries["team-preference"], {"basis", "proof_count",
                                                "provenance_valid"}) == {
         "basis": "observation", "proof_count": 2, "provenance_valid": True}
-    assert _fields(entries["legacy-note"], {"basis", "proof_count",
-                                           "provenance_valid"}) == {
-        "basis": "stated", "proof_count": 0, "provenance_valid": True}
+    assert not set(LEGACY_FIELDS) & set(entries["legacy-note"])
     assert _fields(entries["malformed-note"], {"basis", "proof_count",
                                               "provenance_valid"}) == {
         "basis": "rumour", "proof_count": 0, "provenance_valid": False}
@@ -1112,7 +1108,7 @@ def test_hermes_search_get_and_legacy_prefetch_expose_provenance(
     assert set(hits) == {"team-preference", "legacy-note", "malformed-note"}
     assert _fields(hits["team-preference"], set(OBSERVATION_FIELDS)) == \
         OBSERVATION_FIELDS
-    assert _fields(hits["legacy-note"], set(LEGACY_FIELDS)) == LEGACY_FIELDS
+    assert not set(LEGACY_FIELDS) & set(hits["legacy-note"])
     assert _fields(hits["malformed-note"], set(MALFORMED_FIELDS)) == \
         MALFORMED_FIELDS
 
@@ -1126,6 +1122,7 @@ def test_hermes_search_get_and_legacy_prefetch_expose_provenance(
         OBSERVATION_FIELDS
     assert _fields(prefetched["malformed-note"], set(MALFORMED_FIELDS)) == \
         MALFORMED_FIELDS
+    assert not set(LEGACY_FIELDS) & set(prefetched["legacy-note"])
 
     assert _digests(vault) == before
     dex = Mnemosyne(vault)
@@ -1144,6 +1141,27 @@ def test_hermes_search_get_and_legacy_prefetch_expose_provenance(
     # Existing get_note behavior still counts as a use of the note.
     assert Mnemosyne(vault).dynamics_of("team-preference")[
         "access_count"] == 1
+
+
+def test_hermes_search_reads_each_hit_from_disk_once(
+    hermes_provider: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    vault = _hermes_vault(tmp_path)
+    _seed_mixed_vault(vault)
+    _hermes_call(hermes_provider, "birkin_memory_search", query="sharedprobe")
+    reads: list[str] = []
+    original = Path.read_text
+
+    def counting(self: Path, *args: Any, **kwargs: Any) -> str:
+        if self.suffix == ".md":
+            reads.append(self.stem)
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", counting)
+    result = _hermes_call(hermes_provider, "birkin_memory_search",
+                          query="sharedprobe")
+    assert len(result["results"]) == 3
+    assert sorted(reads) == ["legacy-note", "malformed-note", "team-preference"]
 
 
 def test_hermes_append_preserves_handwritten_provenance(
@@ -1205,7 +1223,7 @@ def test_append_preserves_the_handwritten_provenance_block_verbatim(
     assert "Second appended sentence." in text
 
 
-def test_absent_metadata_surface_defaults_and_ranking_are_unchanged(
+def test_absent_metadata_adds_no_fields_and_ranking_is_unchanged(
     tmp_path: Path,
 ) -> None:
     pytest.importorskip("mcp")
@@ -1230,18 +1248,17 @@ def test_absent_metadata_surface_defaults_and_ranking_are_unchanged(
     cli_hits = json.loads(cli.stdout.decode("utf-8"))["results"]
     assert [hit["slug"] for hit in cli_hits] == [slug for slug, _ in baseline]
     for hit in cli_hits:
-        assert _fields(hit, set(LEGACY_FIELDS)) == LEGACY_FIELDS
+        assert not set(LEGACY_FIELDS) & set(hit)
 
     mcp = _mcp_ok(vault, "memory_search", {"query": query, "limit": 10})
     mcp_hits = mcp["results"]
     assert [hit["slug"] for hit in mcp_hits] == [slug for slug, _ in baseline]
     for hit in mcp_hits:
-        assert _fields(hit, set(LEGACY_FIELDS)) == LEGACY_FIELDS
+        assert not set(LEGACY_FIELDS) & set(hit)
 
     listed = _mcp_ok(vault, "memory_list", {"limit": 10})["notes"]
     for entry in listed:
-        assert _fields(entry, {"basis", "proof_count", "provenance_valid"}) == {
-            "basis": "stated", "proof_count": 0, "provenance_valid": True}
+        assert not set(LEGACY_FIELDS) & set(entry)
 
     # Adding provenance metadata to one note changes neither order nor scores.
     target = vault / "knowledge" / "beta.md"

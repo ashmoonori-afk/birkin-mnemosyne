@@ -21,9 +21,11 @@
   `birkin_memory_get_note` and legacy prefetch hits return `basis`, `evidence`,
   `proof_count`, `generated_by`, `generated_at` and `provenance_valid`.
   `memory_list` entries and `mnemosyne list` return the lightweight `basis`,
-  `proof_count` and `provenance_valid`. Notes without the fields read as
-  `stated` with empty evidence and `provenance_valid: true`; malformed metadata
-  returns `provenance_valid: false` and never breaks search, list or get.
+  `proof_count` and `provenance_valid`. A note that declares no provenance adds
+  no fields to search hits, prefetch hits or list entries; reading that one note
+  spells out the defaults (`stated`, empty evidence, `provenance_valid: true`).
+  Malformed metadata returns `provenance_valid: false` and never breaks search,
+  list or get.
   `write_note` and `memory_remember` are unchanged; handwritten provenance
   blocks are preserved verbatim on append/replace. Ranking and access tracking
   are unchanged.

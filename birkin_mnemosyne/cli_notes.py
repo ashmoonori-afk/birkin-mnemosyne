@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from . import frontmatter
-from .evidence import provenance_fields_from_text
+from .evidence import declared_provenance_fields, provenance_fields_from_text
 from .label_values import LabelError, normalize_labels
 from .memory import _is_expired, _snippet
 from .mnemosyne import ARCHIVE_ZONE, Mnemosyne, expansion_weights, normalize_zone, slug, tokenize
@@ -186,7 +186,7 @@ def _search(dex: Mnemosyne, args: argparse.Namespace,
             "labels": hit.get("labels", []),
             "snippet": _snippet(body, terms),
             "related": [slug(title) for title in hit["links"][:3]],
-            **provenance_fields_from_text(text),
+            **declared_provenance_fields(text),
         })
     return _print({"results": results})
 
@@ -230,7 +230,7 @@ def _list(dex: Mnemosyne, args: argparse.Namespace,
     notes.sort(key=lambda note: (note["updated"], note["slug"]), reverse=True)
     page = notes[offset:offset + limit]
     for note in page:
-        note.update(provenance_fields_from_text(
+        note.update(declared_provenance_fields(
             _quiet_note_text(dex.vault, rels[note["slug"]]), full=False))
     return _print({"total": len(notes), "offset": offset,
                    "label_counts": label_counts,
