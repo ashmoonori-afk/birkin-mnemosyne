@@ -37,7 +37,7 @@ import sqlite3
 import threading
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 from urllib.parse import parse_qs, quote, urlencode
@@ -233,7 +233,14 @@ class MemoryStore(Protocol):
                include_archive: bool = False,
                expansions: Mapping[str, Any] | None = None,
                labels: Iterable[str] | None = None,
-               now: datetime | None = None) -> list[dict[str, Any]]:
+               now: datetime | None = None,
+               temporal: bool = False,
+               time_anchor: date | datetime | str | None = None,
+               created_after: str | None = None,
+               created_before: str | None = None,
+               updated_after: str | None = None,
+               updated_before: str | None = None,
+               ) -> list[dict[str, Any]]:
         """Ranked hits, exactly as :meth:`Mnemosyne.search` gives them."""
         ...
 
@@ -297,10 +304,22 @@ class FileStore:
                include_archive: bool = False,
                expansions: Mapping[str, Any] | None = None,
                labels: Iterable[str] | None = None,
-               now: datetime | None = None) -> list[dict[str, Any]]:
+               now: datetime | None = None,
+               temporal: bool = False,
+               time_anchor: date | datetime | str | None = None,
+               created_after: str | None = None,
+               created_before: str | None = None,
+               updated_after: str | None = None,
+               updated_before: str | None = None,
+               ) -> list[dict[str, Any]]:
         return self.dex.search(query, limit=limit, zone=zone,
                                include_archive=include_archive, now=now,
-                               expansions=expansions, labels=labels)
+                               expansions=expansions, labels=labels,
+                               temporal=temporal, time_anchor=time_anchor,
+                               created_after=created_after,
+                               created_before=created_before,
+                               updated_after=updated_after,
+                               updated_before=updated_before)
 
     def correct(self, key: str, body: str, *, source: Source | None,
                 expected_version: int | None = None,
@@ -788,11 +807,21 @@ class SqliteStore:
                include_archive: bool = False,
                expansions: Mapping[str, Any] | None = None,
                labels: Iterable[str] | None = None,
-               now: datetime | None = None) -> list[dict[str, Any]]:
+               now: datetime | None = None,
+               temporal: bool = False,
+               time_anchor: date | datetime | str | None = None,
+               created_after: str | None = None,
+               created_before: str | None = None,
+               updated_after: str | None = None,
+               updated_before: str | None = None,
+               ) -> list[dict[str, Any]]:
         with self._mutex:
             return self._engine.search(
                 query, limit=limit, zone=zone, include_archive=include_archive,
-                now=now, expansions=expansions, labels=labels)
+                now=now, expansions=expansions, labels=labels,
+                temporal=temporal, time_anchor=time_anchor,
+                created_after=created_after, created_before=created_before,
+                updated_after=updated_after, updated_before=updated_before)
 
     def correct(self, key: str, body: str, *, source: Source | None,
                 expected_version: int | None = None,
@@ -1114,7 +1143,14 @@ class ReadOnlySqliteStore:
                include_archive: bool = False,
                expansions: Mapping[str, Any] | None = None,
                labels: Iterable[str] | None = None,
-               now: datetime | None = None) -> list[dict[str, Any]]:
+               now: datetime | None = None,
+               temporal: bool = False,
+               time_anchor: date | datetime | str | None = None,
+               created_after: str | None = None,
+               created_before: str | None = None,
+               updated_after: str | None = None,
+               updated_before: str | None = None,
+               ) -> list[dict[str, Any]]:
         """Ranked hits with the same fields as :meth:`SqliteStore.recall`."""
         with self._mutex:
             try:
@@ -1123,7 +1159,12 @@ class ReadOnlySqliteStore:
                     return engine.search(
                         query, limit=limit, zone=zone,
                         include_archive=include_archive, now=now,
-                        expansions=expansions, labels=labels)
+                        expansions=expansions, labels=labels,
+                        temporal=temporal, time_anchor=time_anchor,
+                        created_after=created_after,
+                        created_before=created_before,
+                        updated_after=updated_after,
+                        updated_before=updated_before)
             except sqlite3.Error as exc:
                 raise StoreError(f"{self.path}: cannot read store: "
                                  f"{exc}") from exc

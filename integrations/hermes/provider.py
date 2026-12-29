@@ -31,6 +31,11 @@ from birkin_mnemosyne.note_lifecycle import (
     restore_note,
 )
 from birkin_mnemosyne.startup import StartupReader
+from birkin_mnemosyne.temporal import (
+    parse_date_filter,
+    parse_time_anchor,
+    validate_temporal_flag,
+)
 from birkin_mnemosyne.token_budget import (
     MAX_RECALL_TOKENS,
     BudgetError,
@@ -156,6 +161,42 @@ def _note_line(value: Json) -> str | None:
     if len(value) > _MAX_NOTE_LINE_CHARS:
         raise InvalidArgument(
             "note_line", f"must be at most {_MAX_NOTE_LINE_CHARS} characters")
+    return value
+
+
+def _temporal_flag(value: Json) -> bool:
+    """Validate the optional temporal-arm switch as a strict boolean."""
+    try:
+        return validate_temporal_flag(value)
+    except ValueError as exc:
+        raise InvalidArgument("temporal", "must be a boolean") from exc
+
+
+def _time_anchor(value: Json) -> str | None:
+    """Validate the optional explicit temporal anchor (ISO date/datetime)."""
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise InvalidArgument(
+            "time_anchor", "must be an ISO date (YYYY-MM-DD) or ISO datetime string or null")
+    try:
+        parse_time_anchor(value)
+    except ValueError as exc:
+        raise InvalidArgument(
+            "time_anchor", "must be an ISO date (YYYY-MM-DD) or ISO datetime string") from exc
+    return value
+
+
+def _date_bound(value: Json, field: str) -> str | None:
+    """Validate one optional inclusive ``YYYY-MM-DD`` search bound."""
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise InvalidArgument(field, "must be a YYYY-MM-DD date string or null")
+    try:
+        parse_date_filter(value, field)
+    except ValueError as exc:
+        raise InvalidArgument(field, "must be a valid YYYY-MM-DD date string") from exc
     return value
 
 
@@ -431,10 +472,19 @@ class VaultProvider:
 
     def _recall(self, memory: VaultMemory, query: str, *, limit: int,
                 labels: tuple[str, ...] | None = None,
-                expansions: dict[str, Json] | None = None) -> list[dict[str, Json]]:
+                expansions: dict[str, Json] | None = None,
+                temporal: bool = False,
+                time_anchor: str | None = None,
+                created_after: str | None = None,
+                created_before: str | None = None,
+                updated_after: str | None = None,
+                updated_before: str | None = None) -> list[dict[str, Json]]:
         """Ranked hits plus the dates, type and path the host can reason about."""
         results = memory.search(
-            query, limit=limit, labels=labels, expansions=expansions)
+            query, limit=limit, labels=labels, expansions=expansions,
+            temporal=temporal, time_anchor=time_anchor,
+            created_after=created_after, created_before=created_before,
+            updated_after=updated_after, updated_before=updated_before)
         entries = memory.dex.entries()
         enriched: list[dict[str, Json]] = []
         for hit in results:
@@ -454,11 +504,18 @@ class VaultProvider:
     def _search(self, memory: VaultMemory, args: ToolArguments) -> ToolResponse:
         if set(args) - {
             "query", "limit", "labels", "synonyms", "keywords", "related", "note_line",
-            "max_tokens",
+            "max_tokens", "temporal", "time_anchor", "created_after",
+            "created_before", "updated_after", "updated_before",
         }:
             raise InvalidArgument("arguments", "unknown search field")
         query = _text(args.get("query"), "query", 500)
         labels = _labels(args.get("labels"))
+        temporal = _temporal_flag(args.get("temporal", False))
+        time_anchor = _time_anchor(args.get("time_anchor"))
+        created_after = _date_bound(args.get("created_after"), "created_after")
+        created_before = _date_bound(args.get("created_before"), "created_before")
+        updated_after = _date_bound(args.get("updated_after"), "updated_after")
+        updated_before = _date_bound(args.get("updated_before"), "updated_before")
         expansions = {tier: value for tier, value in (
             ("synonyms", _expansion_terms(args.get("synonyms"), "synonyms")),
             ("keywords", _expansion_terms(args.get("keywords"), "keywords")),
@@ -481,7 +538,10 @@ class VaultProvider:
             case int() as count if 1 <= count <= 20:
                 results = self._recall(
                     memory, query, limit=count, labels=labels,
-                    expansions=expansions or None)
+                    expansions=expansions or None, temporal=temporal,
+                    time_anchor=time_anchor, created_after=created_after,
+                    created_before=created_before, updated_after=updated_after,
+                    updated_before=updated_before)
             case _:
                 raise InvalidArgument("limit", "must be an integer from 1 to 20")
         if max_tokens is not None:

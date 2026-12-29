@@ -133,6 +133,48 @@ def tool_schemas() -> list[dict[str, Json]]:
                             "Omitted or null returns the unchanged unbudgeted shape."
                         ),
                     },
+                    "temporal": {
+                        "type": "boolean",
+                        "default": False,
+                        "description": (
+                            "Opt in to the deterministic temporal RRF arm for a small "
+                            "set of English/Italian phrases in query, relative to "
+                            "time_anchor; false keeps default ranking; no recognised "
+                            "phrase means no temporal arm."
+                        ),
+                    },
+                    "time_anchor": {
+                        "type": ["string", "null"],
+                        "pattern": (
+                            r"^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}"
+                            r"(?::\d{2}(?:\.\d{1,6})?)?(?:Z|[+-]\d{2}:\d{2})?)?$"
+                        ),
+                        "description": (
+                            "Optional ISO date (YYYY-MM-DD) or ISO datetime string "
+                            "anchoring temporal phrases; omitted or null uses now "
+                            "(UTC); naive datetimes are UTC."
+                        ),
+                    },
+                    "created_after": {
+                        "type": ["string", "null"],
+                        "pattern": r"^\d{4}-\d{2}-\d{2}$",
+                        "description": "Inclusive lower bound YYYY-MM-DD on created UTC date.",
+                    },
+                    "created_before": {
+                        "type": ["string", "null"],
+                        "pattern": r"^\d{4}-\d{2}-\d{2}$",
+                        "description": "Inclusive upper bound YYYY-MM-DD on created UTC date.",
+                    },
+                    "updated_after": {
+                        "type": ["string", "null"],
+                        "pattern": r"^\d{4}-\d{2}-\d{2}$",
+                        "description": "Inclusive lower bound YYYY-MM-DD on updated UTC date.",
+                    },
+                    "updated_before": {
+                        "type": ["string", "null"],
+                        "pattern": r"^\d{4}-\d{2}-\d{2}$",
+                        "description": "Inclusive upper bound YYYY-MM-DD on updated UTC date.",
+                    },
                 },
                 "required": ["query"],
                 "additionalProperties": False,

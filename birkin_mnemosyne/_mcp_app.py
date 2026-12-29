@@ -41,6 +41,10 @@ from .mnemosyne import ARCHIVE_ZONE, expansion_weights, normalize_zone, slug, to
 from .note_lifecycle import forget_note, require_one_note, restore_note
 from .review_journal import ReviewError
 from .startup import StartupError, StartupReader
+from .temporal import (
+    DATE_FILTER_PATTERN, TIME_ANCHOR_PATTERN, parse_time_anchor,
+    validate_filters, validate_temporal_flag,
+)
 from .token_budget import (
     MAX_RECALL_TOKENS,
     BudgetError,
@@ -306,6 +310,28 @@ def create_server(vault: Path, *, evidence_required: bool = False,
             description="optional estimated-token budget for returned hits "
             "(ceil(UTF-8 bytes / 4) of each complete hit's canonical JSON, "
             "metadata included); omitted = unlimited")] = None,
+        temporal: Annotated[bool, Field(
+            strict=True,
+            description="opt in to the deterministic temporal RRF arm for a "
+            "small set of English/Italian query phrases relative to "
+            "time_anchor; false keeps default ranking; no phrase = no arm")] = False,
+        time_anchor: Annotated[str | None, Field(
+            strict=True, pattern=TIME_ANCHOR_PATTERN,
+            description="optional ISO date (YYYY-MM-DD) or ISO datetime "
+            "string for temporal phrase parsing; omitted = now (UTC); "
+            "naive datetimes are UTC")] = None,
+        created_after: Annotated[str | None, Field(
+            strict=True, pattern=DATE_FILTER_PATTERN,
+            description="inclusive lower bound YYYY-MM-DD on created date")] = None,
+        created_before: Annotated[str | None, Field(
+            strict=True, pattern=DATE_FILTER_PATTERN,
+            description="inclusive upper bound YYYY-MM-DD on created date")] = None,
+        updated_after: Annotated[str | None, Field(
+            strict=True, pattern=DATE_FILTER_PATTERN,
+            description="inclusive lower bound YYYY-MM-DD on updated date")] = None,
+        updated_before: Annotated[str | None, Field(
+            strict=True, pattern=DATE_FILTER_PATTERN,
+            description="inclusive upper bound YYYY-MM-DD on updated date")] = None,
     ) -> dict[str, Any]:
         """Search memory notes (BM25 + usage decay + zone priority).
 
@@ -331,11 +357,35 @@ def create_server(vault: Path, *, evidence_required: bool = False,
         `omitted`, `truncated`, `over_budget`, `estimator`). The budget never
         changes scores or ordering and never truncates a hit.
 
+        Optional date filters (`created_after`, `created_before`,
+        `updated_after`, `updated_before`) are inclusive `YYYY-MM-DD` bounds
+        on the UTC date portion of the note metadata, ANDed with labels, zone,
+        archive and expiry; missing/malformed note dates do not match a
+        requested bound and malformed/non-string bounds are rejected before
+        any lookup. `temporal=true` opts in to a deterministic temporal
+        retrieval arm for a small documented set of English/Italian phrases in
+        `query` (`today`/`oggi`, `yesterday`/`ieri`, `this week`/`questa
+        settimana`, `last week`/`settimana scorsa`, `last N days`/`ultimi N
+        giorni` with N 1..365, `this month`/`questo mese`, `last month`/`mese
+        scorso`, or an embedded `YYYY-MM-DD`), relative to `time_anchor`
+        (ISO date/datetime or now UTC). It is phrase recognition, not natural
+        language understanding; without a recognised phrase there is no
+        temporal arm and ranking is unchanged. When a window is detected,
+        hits add `temporal_rank`, `temporal_date` and `temporal_window`;
+        when off/absent there are no extra hit fields.
+
         Returns ranked hits with a snippet around the matched terms. Searching
         does not count as using a note; memory_get_note does."""
         try:
             wanted = normalize_labels(labels) if labels is not None else None
         except LabelError as exc:
+            raise ToolError(str(exc)) from exc
+        try:
+            temporal = validate_temporal_flag(temporal)
+            _ = parse_time_anchor(time_anchor)
+            _ = validate_filters(
+                created_after, created_before, updated_after, updated_before)
+        except ValueError as exc:
             raise ToolError(str(exc)) from exc
         expansions = {tier: value for tier, value in (
             ("synonyms", synonyms), ("keywords", keywords),
@@ -346,13 +396,18 @@ def create_server(vault: Path, *, evidence_required: bool = False,
         for h in dex.search(query, limit=limit, zone=_zone_name(zone),
                             include_archive=include_archive,
                             expansions=expansions or None,
-                            labels=wanted):
+                            labels=wanted, temporal=temporal,
+                            time_anchor=time_anchor,
+                            created_after=created_after,
+                            created_before=created_before,
+                            updated_after=updated_after,
+                            updated_before=updated_before):
             text = ""
             try:
                 _, body, text = _read(h)
             except OSError:
                 body = h["summary"]
-            results.append({
+            entry = {
                 "slug": h["slug"], "title": h["title"],
                 "zone": h["zone"] or "inbox", "type": h["type"],
                 "polarity": h["polarity"], "updated": h["updated"],
@@ -360,7 +415,12 @@ def create_server(vault: Path, *, evidence_required: bool = False,
                 "snippet": _snippet(body, terms),
                 "related": [slug(t) for t in h["links"][:3]],
                 **declared_provenance_fields(text),
-            })
+            }
+            if "temporal_rank" in h:
+                entry["temporal_rank"] = h["temporal_rank"]
+                entry["temporal_date"] = h["temporal_date"]
+                entry["temporal_window"] = h["temporal_window"]
+            results.append(entry)
         if max_tokens is not None:
             try:
                 packed = pack_items(results, max_tokens=max_tokens,

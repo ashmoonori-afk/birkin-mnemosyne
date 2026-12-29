@@ -91,6 +91,9 @@ mnemosyne --vault ~/mnemosyne show release-checklist
 
 0.9.1부터 읽기 전용 상태 보고서 `mnemosyne doctor`가 있고, `mnemosyne search`는
 반복 가능한 `--synonym`, `--keyword`, `--related` 플래그와 `--note-line`을 받습니다.
+또한 `--temporal`, `--anchor`(별칭 `--time-anchor`)와 아래 네 가지 날짜 필터를
+받습니다. 자세한 내용은
+[시간 검색과 날짜 필터](#시간-검색과-날짜-필터선택)를 보세요.
 `doctor`는 노트 수, INDEX 라우트, 용량, 오래된 노트를 JSON으로 보고하며, 켜진
 INDEX에 고아 문서·대상 없는 라우트·무결성 오류가 있거나 용량 예산을 넘으면
 종료 코드 1을 반환합니다. 검색 플래그는 검색 시점에 쿼리 확장에서 설명하는
@@ -251,6 +254,90 @@ from birkin_mnemosyne.token_budget import canonical_json_tokens, pack_items
 packed = pack_items(hits, max_tokens=500, cost=canonical_json_tokens)
 print([hit["slug"] for hit in packed.items], packed.metadata())
 ```
+
+### 시간 검색과 날짜 필터(선택)
+
+기본 검색은 예전처럼 어휘 기반입니다. 표준 라이브러리만으로, 모델이나 자연어
+이해 없이 달력 날짜로 검색할 수 있도록 결정적이고 선택적인 두 가지 기능이
+추가되었습니다.
+
+**구조화된 날짜 필터.** `Mnemosyne.search`와 `VaultMemory.search`는 선택적
+`created_after`, `created_before`, `updated_after`, `updated_before`를
+받습니다. MCP `memory_search`, Hermes `birkin_memory_search`, CLI
+`mnemosyne search --created-after/--created-before/--updated-after/--updated-before`도
+같은 필터를 전달합니다. 값은 엄격한 `YYYY-MM-DD` 문자열이며 노트 머리말
+`created` / `updated`의 UTC 달력 날짜에 대한 양 끝 포함 경계입니다. 날짜만
+있으면 그 날짜를 유지하고, 타임스탬프는 먼저 UTC로 정규화하며, 시간대가 없는
+타임스탬프는 UTC로 간주합니다. 필터는 서로 AND이고 라벨, zone, 보관, 만료와도
+AND로 결합되며 후보를 자르기 전에 적용됩니다. 해당 필드가 없거나 형식이
+잘못된 노트는 요청된 경계에 절대 일치하지 않습니다. 문자열이 아니거나
+형식이 틀리거나 존재하지 않는 날짜는 코어에서 인덱스 갱신이나 조회 전에
+`ValueError`를 내며, MCP·Hermes·CLI 표면은 검색 전에 도구 오류나 종료 코드
+2로 거부합니다. 날짜 필터만으로는 시간 검색 레그가 켜지지 않으며, 조건에
+맞는 노트의 기존 점수·동점 규칙·순서를 바꾸지 않습니다(예: `updated_before`로
+최신 노트를 제외해도 남은 노트끼리는 기존 어휘 순서를 유지). 경계가 없으면
+검색 페이로드와 순서는 정확히 그대로입니다.
+
+**시간 검색 레그.** `temporal=True`(MCP/Hermes `temporal: true`, CLI
+`--temporal`)를 주면 상호 순위 융합(RRF)에 참여하는 선택적 시간 레그가
+켜집니다. 쿼리에서 아래 영어·이탈리아어 표현만 단어 경계와 대소문자 무시로
+찾으며, 기준 달력 날짜에 상대적으로 해석합니다:
+
+| 쿼리 표현 | 양 끝 포함 구간 |
+|---|---|
+| 쿼리에 포함된 ISO 날짜 `YYYY-MM-DD` | 그 하루 |
+| `today` / `oggi` | 기준 날짜 |
+| `yesterday` / `ieri` | 기준 날짜 전날 |
+| `this week` / `questa settimana` | 기준 주의 월요일~일요일 |
+| `last week` / `settimana scorsa` | 이전 주의 월요일~일요일 |
+| `last N days` / `ultimi N giorni` | 기준 날짜로 끝나는 N일(포함), N은 1..365만 |
+| `this month` / `questo mese` | 기준 날짜의 달력 월 |
+| `last month` / `mese scorso` | 이전 달력 월 |
+
+주는 월요일에 시작하고 달은 윤년 날짜까지 포함한 실제 달력 월입니다. 여러
+표현이 있으면 쿼리에서 가장 먼저 나오는 것이 이기고, 같은 위치면 더 긴 표현이
+이깁니다. 존재하지 않는 ISO 날짜, 정수가 아니거나 범위를 벗어난 N, 목록에
+없는 표현은 구간을 만들지 않습니다. 이것은 정해진 표현 인식일 뿐 완전한
+자연어 시간 이해가 아닙니다. 예를 들어 `a few days ago`, `in March`,
+`l'altro ieri`는 해석하지 않습니다. `time_anchor`(코어: date, datetime 또는
+ISO 문자열; MCP/Hermes/CLI: ISO 날짜 또는 날짜시간 문자열; CLI `--anchor` /
+`--time-anchor`)로 호스트가 `now` 대신 신뢰하는 기준 시각을 넘길 수 있습니다.
+시간대가 있는 datetime은 UTC로 변환하고 없는 값은 UTC로 간주합니다. 앵커는
+시간 표현 파싱에만 쓰이고 `now`는 계속 순위용 시계입니다.
+`temporal=True`여도 인식된 표현이 없으면 시간 레그가 없으며 점수, 순서,
+페이로드가 기본 검색과 똑같습니다.
+
+구간이 감지되면 활성·가시 노트(라벨, zone, 보관 범위/`include_archive`, 만료,
+날짜 필터 모두 적용) 중 `created` 또는 `updated`의 UTC 날짜가 양 끝 포함
+구간 안에 있는 노트가 시간 순위 목록을 이룹니다. 노트의 `temporal_date`는
+구간 안에 있는 `created`/`updated` 날짜 중 가장 최신값이고, 레그는
+`temporal_date`가 최신인 순서로 정렬하고 같으면 키 오름차순으로 동점을
+처리하며, 자격 필터 뒤 `FUSE_DEPTH=100`에서 자릅니다. 이 목록은 어휘 레그
+(가중치 1.0), 선택적 의미 레그(0.4, 한자/가나 위주 쿼리는 1.0)와 함께 세 번째
+RRF 레그가 되며 `TEMPORAL_WEIGHT=1.0`으로 어휘 투표와 같은 무게를 가집니다.
+따라서 쿼리 단어가 전혀 없는 시간 전용 노트도 `temporal=True`일 때만 RRF
+점수로 반환될 수 있고, 라벨·zone·날짜 필터를 우회하지 못합니다. 쿼리의 모든
+원래 단위를 포함하는 노트는 기존처럼 완전 어휘 일치 고정 규칙으로 시간
+전용·의미 전용 결과보다 앞에 섭니다. 날짜 필터만으로는 이 레그가 켜지지 않고,
+목록에 없는 표현으로 날짜를 지어내지 않습니다.
+
+구간이 감지되면 반환되는 모든 히트에 `temporal_rank`(잘린 시간 레그에서 1부터
+시작하는 위치, 다른 레그에서만 온 히트는 `null`), `temporal_date`(ISO 날짜 또는
+`null`), `temporal_window`(`{"start": "YYYY-MM-DD", "end": "YYYY-MM-DD"}`, 양 끝
+포함)가 추가됩니다. 기능이 꺼져 있거나 구간이 감지되지 않으면 이 필드들이
+없어서 기존 페이로드가 그대로 유지됩니다. `VaultMemory.search`,
+`FileStore.recall`, `SqliteStore.recall`, `ReadOnlySqliteStore.recall`, MCP
+`memory_search`, Hermes `birkin_memory_search`, CLI `mnemosyne search`가 같은
+옵션을 전달하며, 선택적 토큰 예산은 추가 필드를 포함한 완전한 시간 히트를
+자동으로 셉니다. 검색과 시간 레그는 사용 기록을 남기지 않습니다.
+
+선택적인 합성 마이크로 벤치마크(생성 노트 240개, 질문 단어가 노트 본문에
+전혀 없는 지원 시간 쿼리 17개)에서 기본 레그는 17개 모두 0건, 시간 레그는
+17개 모두 히트 총 132건을 반환했고 모두 예상 구간 안에 있었습니다. 이는
+합성 픽스처에서 메커니즘만 보여 줄 뿐 실제 볼트 품질이나 다른 업체 제품과의
+비교가 아닙니다. 자세한 내용은
+[시간 마이크로 벤치마크 안내](https://github.com/ashmoonori-afk/birkin-mnemosyne/blob/main/benchmarks/temporal/README.md)를
+보세요.
 
 ## 언어를 넘는 회상 재정렬(호스팅 모델, 키를 넣으면 켜짐)
 
@@ -1391,7 +1478,7 @@ MCP 파일을 추정하지 않고, 실제 작업 트리에서 실행하는 에�
 
 | 도구 | 하는 일 | 안전한 기본값 |
 |---|---|---|
-| `memory_search` | 스니펫이 있는 BM25 + 감쇠 + 영역 순위 결과. 선택 사항인 `synonyms` / `keywords` / `related` / `note_line`이 쿼리를 넓힘. `labels`(AND) 필터; 생략/`[]` = 필터 없음 | 읽기 전용 |
+| `memory_search` | 스니펫이 있는 BM25 + 감쇠 + 영역 순위 결과. 선택 사항인 `synonyms` / `keywords` / `related` / `note_line`이 쿼리를 넓힘. `labels`(AND) 필터; 생략/`[]` = 필터 없음. 선택적 `temporal` / `time_anchor`은 결정적 시간 레그를 켜고 `created_*` / `updated_*`는 양 끝 포함 날짜로 거름 | 읽기 전용 |
 | `memory_get_note` | `version`이 있는 전체 노트. 사용으로 집계됨 | - |
 | `memory_list` | 영역별 노트, 페이지네이션. `labels`(AND) 필터와 전체 자격 노트의 `label_counts` | 읽기 전용 |
 | `memory_remember` | 노트 쓰기: `mode="create"` / `"append"` / `"replace"`. `labels`는 None=유지/부재 시 추론, `[]`=제거 | `create`는 절대 덮어쓰지 않음. `replace`는 `expected_version` 필요 |
@@ -1514,7 +1601,7 @@ from birkin_mnemosyne import (
 ```
 
 주요 `Mnemosyne` 메서드: `refresh()`,
-`search(query, limit=8, zone=None, expansions=None, labels=None)`, `related(slug)`,
+`search(query, limit=8, zone=None, expansions=None, labels=None, temporal=False, time_anchor=None, created_after=None, created_before=None, updated_after=None, updated_before=None)`, `related(slug)`,
 `record_access(slug)`, `stale()`, `rezone(slug, zone)`, `zone_priorities()`,
 `stats()`.
 

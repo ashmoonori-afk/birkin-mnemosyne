@@ -22,6 +22,9 @@ from .evidence import declared_provenance_fields, provenance_fields_from_text
 from .label_values import LabelError, normalize_labels
 from .memory import _is_expired, _snippet
 from .mnemosyne import ARCHIVE_ZONE, Mnemosyne, expansion_weights, normalize_zone, slug, tokenize
+from .temporal import (
+    parse_date_filter, parse_time_anchor, validate_temporal_flag,
+)
 from .token_budget import (
     MAX_RECALL_TOKENS,
     canonical_json_tokens,
@@ -70,6 +73,26 @@ def add_notes_parsers(
         "--max-tokens", dest="max_tokens", type=int, default=None,
         help="optional estimated-token budget for returned hits, "
         f"1-{MAX_RECALL_TOKENS} (default: unlimited)")
+    _ = search.add_argument(
+        "--temporal", action="store_true", default=False,
+        help="opt in to the deterministic temporal RRF arm for a small set of "
+        "English/Italian query phrases relative to --anchor")
+    _ = search.add_argument(
+        "--anchor", "--time-anchor", dest="time_anchor", default=None,
+        help="ISO date (YYYY-MM-DD) or ISO datetime anchoring temporal phrases "
+        "(default: now UTC)")
+    _ = search.add_argument(
+        "--created-after", dest="created_after", default=None,
+        help="inclusive lower bound YYYY-MM-DD on created UTC date")
+    _ = search.add_argument(
+        "--created-before", dest="created_before", default=None,
+        help="inclusive upper bound YYYY-MM-DD on created UTC date")
+    _ = search.add_argument(
+        "--updated-after", dest="updated_after", default=None,
+        help="inclusive lower bound YYYY-MM-DD on updated UTC date")
+    _ = search.add_argument(
+        "--updated-before", dest="updated_before", default=None,
+        help="inclusive upper bound YYYY-MM-DD on updated UTC date")
     listed = commands.add_parser(
         "list", help="list notes newest first as JSON", allow_abbrev=False,
     )
@@ -175,6 +198,15 @@ def _search(dex: Mnemosyne, args: argparse.Namespace,
         else _bounded(args.max_tokens, MAX_RECALL_TOKENS, "--max-tokens", parser)
     )
     zone = _zone(args.zone, parser)
+    try:
+        temporal = validate_temporal_flag(args.temporal)
+        _ = parse_time_anchor(args.time_anchor)
+        _ = parse_date_filter(args.created_after, "created_after")
+        _ = parse_date_filter(args.created_before, "created_before")
+        _ = parse_date_filter(args.updated_after, "updated_after")
+        _ = parse_date_filter(args.updated_before, "updated_before")
+    except ValueError as exc:
+        parser.error(str(exc))
     expansions = {tier: value for tier, value in (
         ("synonyms", _expansion(args.synonyms, "--synonym", parser)),
         ("keywords", _expansion(args.keywords, "--keyword", parser)),
@@ -186,13 +218,18 @@ def _search(dex: Mnemosyne, args: argparse.Namespace,
         terms += list(expansion_weights(expansions, terms))
     results: list[dict[str, Any]] = []
     for hit in dex.search(args.query, limit=limit, zone=zone, labels=args.labels,
-                          expansions=expansions or None):
+                          expansions=expansions or None, temporal=temporal,
+                          time_anchor=args.time_anchor,
+                          created_after=args.created_after,
+                          created_before=args.created_before,
+                          updated_after=args.updated_after,
+                          updated_before=args.updated_before):
         text = ""
         try:
             _, body, text = _read(dex, hit)
         except OSError:
             body = hit["summary"]
-        results.append({
+        entry: dict[str, Any] = {
             "slug": hit["slug"], "title": hit["title"],
             "zone": hit["zone"] or "inbox", "type": hit["type"],
             "polarity": hit["polarity"], "updated": hit["updated"],
@@ -200,7 +237,12 @@ def _search(dex: Mnemosyne, args: argparse.Namespace,
             "snippet": _snippet(body, terms),
             "related": [slug(title) for title in hit["links"][:3]],
             **declared_provenance_fields(text),
-        })
+        }
+        if "temporal_rank" in hit:
+            entry["temporal_rank"] = hit["temporal_rank"]
+            entry["temporal_date"] = hit["temporal_date"]
+            entry["temporal_window"] = hit["temporal_window"]
+        results.append(entry)
     if max_tokens is not None:
         packed = pack_items(results, max_tokens=max_tokens,
                             cost=canonical_json_tokens)

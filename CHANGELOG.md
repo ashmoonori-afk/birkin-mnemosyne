@@ -4,6 +4,34 @@
 
 ### Added
 
+- Opt-in deterministic temporal retrieval arm and structured date filters
+  (stdlib only, no model/NLU). `Mnemosyne.search` and `VaultMemory.search`
+  accept optional `created_after`/`created_before`/`updated_after`/
+  `updated_before` — strict inclusive `YYYY-MM-DD` UTC bounds on note metadata
+  (missing/malformed fields never match; non-string or malformed bounds raise
+  `ValueError` before refresh/lookup) — plus `temporal: bool = False` and
+  `time_anchor` (date/datetime/ISO string, default UTC date of `now`). MCP
+  `memory_search`, Hermes `birkin_memory_search`, CLI `mnemosyne search`
+  (`--temporal`, `--anchor`/`--time-anchor`, `--created-after` etc.) and the
+  store `recall` methods forward the same options with strict surface
+  validation. The temporal arm recognises only documented English/Italian
+  phrases (`today`/`oggi`, `yesterday`/`ieri`, `this week`/`questa settimana`,
+  `last week`/`settimana scorsa`, `last N days`/`ultimi N giorni` for N 1..365,
+  `this month`/`questo mese`, `last month`/`mese scorso`) and embedded ISO
+  dates; weeks start Monday, months are calendar months. No phrase means no
+  arm and an unchanged default result. Candidates are active/visible notes with
+  `created` or `updated` UTC date inside the inclusive window, ranked by newest
+  in-window date then key (cap `FUSE_DEPTH=100`) and fused through RRF with
+  `TEMPORAL_WEIGHT=1.0` beside lexical (1.0) and optional semantic (0.4, or
+  1.0 for mostly Han/kana); exact full-lexical-cover pins stay ahead and
+  temporal-only hits cannot bypass labels/zone/archive/expiry/date filters.
+  When a window is detected hits add `temporal_rank`, `temporal_date` and
+  `temporal_window`; off/no-window payloads are unchanged, budgets count the
+  complete hits, and search never records access. Added
+  `benchmarks/temporal/` as an opt-in synthetic micro-benchmark (default 0/17
+  queries hit, temporal arm 132 hits on 17/17, all in-window) — mechanism
+  evidence only, not a real-vault quality or vendor claim. README, README.ko
+  and Hermes README document the options and limits.
 - Optional deterministic token budgets for ranked recall. MCP `memory_search`,
   Hermes `birkin_memory_search` and CLI `mnemosyne search --max-tokens` accept
   an integer budget from 1 to 200000 and report `budget` metadata only when one

@@ -60,6 +60,10 @@ from .label_frontmatter import scoring_text
 from .atomic import atomic_write, atomic_write_bytes
 from .vault_lock import VaultLock
 from .vault_paths import archived_zone, checked_note_path, hidden_or_cache
+from .temporal import (
+    TemporalWindow, anchor_date, detect_temporal_window, note_utc_date,
+    parse_date_filter, parse_time_anchor, validate_temporal_flag,
+)
 
 if TYPE_CHECKING:
     from .semantic import SemanticIndex
@@ -74,6 +78,7 @@ FUSE_DEPTH = 100                      # per-leg ranks fed to RRF (semantic)
 RRF_K = 5                             # reciprocal-rank-fusion constant (dev-tuned)
 SEM_WEIGHT = 0.4                      # semantic vote in the fusion (dev-tuned) ...
 SEM_WEIGHT_CJK = 1.0                  # ... and for queries written mostly in Han/kana
+TEMPORAL_WEIGHT = 1.0                 # temporal vote in RRF: same weight as lexical
 STRENGTH_STEP, STRENGTH_CAP = 0.25, 5.0
 STABILITY_INIT, STABILITY_GROWTH, STABILITY_CAP = 7.0, 1.5, 365.0
 EFF_FLOOR = 0.05                      # nothing fully vanishes (mempalace)
@@ -1114,7 +1119,13 @@ class Mnemosyne:
                include_archive: bool = False,
                now: datetime | None = None,
                expansions: Mapping[str, Any] | None = None,
-               labels: Iterable[str] | None = None
+               labels: Iterable[str] | None = None,
+               temporal: bool = False,
+               time_anchor: date | datetime | str | None = None,
+               created_after: str | None = None,
+               created_before: str | None = None,
+               updated_after: str | None = None,
+               updated_before: str | None = None,
                ) -> list[dict[str, Any]]:
         """BM25 × (1 + W_DYN·eff/cap + W_ZONE·zone priority), index-only.
 
@@ -1143,11 +1154,55 @@ class Mnemosyne:
         candidate cut. The request is normalised exactly like stored labels;
         a malformed request raises :class:`LabelError` before any lookup and
         never broadens into an unfiltered search. ``None`` or an empty
-        request leaves scoring and ordering untouched."""
+        request leaves scoring and ordering untouched.
+
+        ``created_after`` / ``created_before`` / ``updated_after`` /
+        ``updated_before`` are optional inclusive bounds (``YYYY-MM-DD``)
+        on the UTC calendar date of the note's ``created`` / ``updated``
+        metadata. They are eligibility filters (AND with labels, zone,
+        archive and expiry), applied before any candidate cut; a note whose
+        relevant date field is missing or malformed never matches a requested
+        bound. A non-string or malformed bound raises ``ValueError`` before
+        any index refresh or lookup, and no bound leaves scores and ordering
+        exactly as before. Bounds alone do not activate the temporal arm and
+        never change how eligible notes are scored or tied.
+
+        ``temporal=True`` opts into a deterministic temporal retrieval arm,
+        fused as another RRF leg (``TEMPORAL_WEIGHT``) beside the lexical and
+        optional semantic legs. A small set of English/Italian expressions in
+        ``query`` relative to ``time_anchor`` (date, datetime or ISO string;
+        default: UTC date of ``now``) defines an inclusive window, e.g.
+        ``today``/``oggi``, ``yesterday``/``ieri``, ``this week``/``questa
+        settimana``, ``last week``/``settimana scorsa``, ``last N days``/
+        ``ultimi N giorni`` (N in 1..365), ``this month``/``questo mese``,
+        ``last month``/``mese scorso`` and an embedded ISO ``YYYY-MM-DD``.
+        Only active, visible and eligible notes whose ``created`` or
+        ``updated`` UTC date falls in the window form the temporal leg, ranked
+        by the newest such event date (ties by key, capped at ``FUSE_DEPTH``).
+        Notes that hold every original query unit keep their lexical order
+        pinned ahead of temporal-only or semantic-only hits. With
+        ``temporal=False``, with no detected window, or with no candidate the
+        temporal vote never changes scores or ordering. When a window is
+        detected, every hit also carries ``temporal_rank`` (1-based int or None),
+        ``temporal_date`` (ISO date or None) and ``temporal_window``
+        ({``start``, ``end``}); when inactive those fields are absent. An
+        invalid ``temporal`` (not a ``bool``) or ``time_anchor`` raises
+        ``ValueError`` before any refresh. This is phrase recognition, not
+        natural-language understanding: no unlisted wording invents a window.
+        """
         # A malformed label request is rejected before refresh or any other
         # index/cache lookup, so a refused search has no side effects; an
         # empty request normalises to no restriction and leaves ranking
         # untouched.
+        temporal = validate_temporal_flag(temporal)
+        anchor_given = parse_time_anchor(time_anchor)
+        created_after_date = parse_date_filter(created_after, "created_after")
+        created_before_date = parse_date_filter(created_before, "created_before")
+        updated_after_date = parse_date_filter(updated_after, "updated_after")
+        updated_before_date = parse_date_filter(updated_before, "updated_before")
+        date_filters = bool(
+            created_after_date is not None or created_before_date is not None
+            or updated_after_date is not None or updated_before_date is not None)
         wanted = (frozenset(normalize_labels(labels))
                   if labels is not None else None)
         with self._lock:
@@ -1155,6 +1210,10 @@ class Mnemosyne:
                     or _clock() - self._scanned_at >= SCAN_TTL):
                 self.refresh()
         now = now or datetime.now(timezone.utc)
+        window: TemporalWindow | None = (
+            detect_temporal_window(query, anchor_date(anchor_given, now))
+            if temporal else None)
+        temporal_active = window is not None
         terms = tokenize(query)
         added = expansion_weights(expansions, terms) if expansions else {}
         sem_ranked = []
@@ -1165,14 +1224,33 @@ class Mnemosyne:
                           else self._semantic_ranking(query))
         with self._lock:
             notes = self._notes or {}
-            if not notes or not (terms or sem_ranked):
+            if not notes or not (terms or sem_ranked or temporal_active):
                 return []
 
             def eligible(s: str) -> bool:
-                """Candidate eligibility: every wanted label must resolve.
-                With no filter (None or empty) every note stays eligible, so
-                scoring and ordering never change."""
-                return not wanted or _label_ok(notes[s].get("labels"), wanted)
+                """Candidate eligibility: every wanted label must resolve and
+                every requested date bound must hold (missing/malformed dates
+                never match a requested bound). With no filter every note
+                stays eligible, so scoring and ordering never change."""
+                e = notes[s]
+                if wanted and not _label_ok(e.get("labels"), wanted):
+                    return False
+                if date_filters:
+                    created = note_utc_date(e.get("created"))
+                    updated = note_utc_date(e.get("updated"))
+                    if (created_after_date is not None
+                            and (created is None or created < created_after_date)):
+                        return False
+                    if (created_before_date is not None
+                            and (created is None or created > created_before_date)):
+                        return False
+                    if (updated_after_date is not None
+                            and (updated is None or updated < updated_after_date)):
+                        return False
+                    if (updated_before_date is not None
+                            and (updated is None or updated > updated_before_date)):
+                        return False
+                return True
             doclens = {s: e.get("doclen", 0) for s, e in notes.items()}
             literal = bm25_scores(terms, self._postings, doclens,
                                   self._avgdl, len(notes))
@@ -1212,6 +1290,36 @@ class Mnemosyne:
                     return e["zone"] in want_zones
                 return not archived_zone(e["zone"]) or include_archive
 
+            # Temporal leg: active, visible and eligible notes with created or
+            # updated UTC date inside the detected inclusive window. Each
+            # note's temporal event date is its newest in-window date; newest
+            # first, ties by key, capped like every other leg.
+            temporal_ranked: list[tuple[str, float]] = []
+            temporal_meta: dict[str, tuple[int, str]] = {}
+            if temporal_active:
+                assert window is not None
+                in_window: list[tuple[str, date]] = []
+                for s, e in notes.items():
+                    if not (visible(s) and eligible(s)):
+                        continue
+                    dates = [
+                        d for d in (note_utc_date(e.get("created")),
+                                    note_utc_date(e.get("updated")))
+                        if d is not None and window.start <= d <= window.end]
+                    if dates:
+                        in_window.append((s, max(dates)))
+                in_window.sort(key=lambda sd: (-sd[1].toordinal(), sd[0]))
+                for i, (s, d) in enumerate(in_window[:FUSE_DEPTH]):
+                    # Strictly decreasing scores give each deterministic
+                    # temporal position its own RRF rank (ties already broke
+                    # by key in the sort above).
+                    temporal_ranked.append((s, -float(i)))
+                    temporal_meta[s] = (i + 1, d.isoformat())
+
+            if not (terms or sem_ranked or temporal_ranked):
+                return []
+            hybrid = bool(sem_ranked or temporal_ranked)
+
             def fuse(lexical: dict[str, float]) -> tuple[
                     dict[str, float], dict[str, int], list[str]]:
                 """(fused scores, lexical ranks, notes that hold every
@@ -1228,9 +1336,16 @@ class Mnemosyne:
                 bm_list = sorted(((s, v * boost(s)) for s, v in top),
                                  key=lambda kv: (kv[1], notes[kv[0]]["updated"]),
                                  reverse=True)
-                fused = _rrf(
-                    [bm_list, [(s, v) for s, v in sem_ranked if s in notes]],
-                    weights=[1.0, SEM_WEIGHT_CJK if _mostly_cjk(query) else SEM_WEIGHT])
+                rankings = [bm_list]
+                weights = [1.0]
+                if sem_ranked:
+                    rankings.append([(s, v) for s, v in sem_ranked if s in notes])
+                    weights.append(
+                        SEM_WEIGHT_CJK if _mostly_cjk(query) else SEM_WEIGHT)
+                if temporal_ranked:
+                    rankings.append(temporal_ranked)
+                    weights.append(TEMPORAL_WEIGHT)
+                fused = _rrf(rankings, weights=weights)
                 # notes that hold every original unit of the query stay first,
                 # in lexical order; fusion orders everything after them
                 covering = self._covering(query, terms, bm_list)
@@ -1255,7 +1370,7 @@ class Mnemosyne:
                     if s not in full:
                         base[s] = base.get(s, 0.0) + v
             bm_order: dict[str, int] = {}
-            if sem_ranked:
+            if hybrid:
                 base, bm_order, _ = fuse(base)
                 if added:
                     core, _, full = fuse(literal)
@@ -1276,13 +1391,21 @@ class Mnemosyne:
                 if not visible(s):
                     continue
                 e = notes[s]
-                score = bm if sem_ranked else bm * boost(s)
-                hits.append({"slug": s, "title": e["title"], "zone": e["zone"],
-                             "rel": e["rel"], "type": e["type"],
-                             "labels": e.get("labels", []),
-                             "summary": e["summary"], "links": e["links"],
-                             "polarity": e["polarity"], "score": score,
-                             "updated": e["updated"]})
+                score = bm if hybrid else bm * boost(s)
+                hit: dict[str, Any] = {
+                    "slug": s, "title": e["title"], "zone": e["zone"],
+                    "rel": e["rel"], "type": e["type"],
+                    "labels": e.get("labels", []),
+                    "summary": e["summary"], "links": e["links"],
+                    "polarity": e["polarity"], "score": score,
+                    "updated": e["updated"]}
+                if temporal_active:
+                    assert window is not None
+                    meta = temporal_meta.get(s)
+                    hit["temporal_rank"] = meta[0] if meta is not None else None
+                    hit["temporal_date"] = meta[1] if meta is not None else None
+                    hit["temporal_window"] = window.as_dict()
+                hits.append(hit)
             hits.sort(key=lambda h: (h["slug"] in pinned, h["score"],
                                      -bm_order.get(h["slug"], unranked),
                                      h["updated"]), reverse=True)
