@@ -53,7 +53,7 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
-from . import frontmatter
+from . import frontmatter, supersession
 from .labels import read_labels
 from .label_values import LabelError, normalize_labels
 from .label_frontmatter import scoring_text
@@ -84,7 +84,7 @@ STALE_EFF, STALE_DAYS = 0.1, 90       # hermes curator archive tier
 MAX_ZONES = 24
 RELATED_LIMIT = 5                     # A-MEM: keep top-k small
 RELATED_QUERY_TERMS = 12
-INDEX_VERSION = 5                     # 2-3: Unicode tokenizer, stems; 4: zlib; 5: labels
+INDEX_VERSION = 6                     # 2-3: Unicode tokenizer, stems; 4: zlib; 5: labels; 6: supersession
 SCRIPT_BONUS = 0.5                    # per extra query script a note matches
 STEM_PREFIX, STEM_MIN, STEM_MARK = 5, 6, "~"   # truncation stem of long words
 INDEX_SAVE_INTERVAL = 2.0              # single-note changes save the index at most this often (s)
@@ -450,6 +450,7 @@ def _entry_from_bytes(raw: bytes, rel: str, mtime: float,
         if line and not line.startswith("#"):
             summary = line[:120]
             break
+    superseded_by, superseded_at = supersession.state_from_meta(meta)
     return {
         "title": title, "rel": rel, "zone": zone,
         "type": str(meta.get("type", "topic")),
@@ -462,6 +463,8 @@ def _entry_from_bytes(raw: bytes, rel: str, mtime: float,
         "expires_at": (str(meta["expires_at"])
                        if meta.get("expires_at") else None),
         "summary": summary,
+        "superseded_by": superseded_by,
+        "superseded_at": superseded_at,
         "mtime": mtime, "size": size,
         "doclen": _doc_length(terms), "terms": terms,
     }
@@ -1114,7 +1117,8 @@ class Mnemosyne:
                include_archive: bool = False,
                now: datetime | None = None,
                expansions: Mapping[str, Any] | None = None,
-               labels: Iterable[str] | None = None
+               labels: Iterable[str] | None = None,
+               include_superseded: bool = False
                ) -> list[dict[str, Any]]:
         """BM25 × (1 + W_DYN·eff/cap + W_ZONE·zone priority), index-only.
 
@@ -1144,6 +1148,13 @@ class Mnemosyne:
         a malformed request raises :class:`LabelError` before any lookup and
         never broadens into an unfiltered search. ``None`` or an empty
         request leaves scoring and ordering untouched."""
+        # Supersession: notes whose frontmatter declares a valid
+        # ``superseded_by`` path are historical state.  Ordinary recall
+        # excludes them; ``include_superseded=True`` returns them tagged with
+        # status/superseded_by/superseded_at.  Scores are computed over the
+        # full corpus as before and the exclusion happens only when forming
+        # the candidate pool, so every remaining note keeps the same score and
+        # relative order it had without filtering.  Active hits are unchanged.
         # A malformed label request is rejected before refresh or any other
         # index/cache lookup, so a refused search has no side effects; an
         # empty request normalises to no restriction and leaves ranking
@@ -1267,7 +1278,11 @@ class Mnemosyne:
             pinned = frozenset(s for s in full if visible(s) and eligible(s))
             unranked = len(bm_order) + 1
             # fused ties (a note first in one leg only) go to BM25's pick
-            pool = {s: v for s, v in base.items() if eligible(s)}
+            def included(s: str) -> bool:
+                return include_superseded or not supersession.is_superseded(notes[s])
+
+            pool = {s: v for s, v in base.items()
+                    if eligible(s) and included(s)}
             cands = sorted(pool.items(), key=lambda kv: (
                 kv[0] not in pinned, -kv[1],
                 bm_order.get(kv[0], unranked)))[:CAND]
@@ -1277,12 +1292,14 @@ class Mnemosyne:
                     continue
                 e = notes[s]
                 score = bm if sem_ranked else bm * boost(s)
-                hits.append({"slug": s, "title": e["title"], "zone": e["zone"],
-                             "rel": e["rel"], "type": e["type"],
-                             "labels": e.get("labels", []),
-                             "summary": e["summary"], "links": e["links"],
-                             "polarity": e["polarity"], "score": score,
-                             "updated": e["updated"]})
+                hit = {"slug": s, "title": e["title"], "zone": e["zone"],
+                       "rel": e["rel"], "type": e["type"],
+                       "labels": e.get("labels", []),
+                       "summary": e["summary"], "links": e["links"],
+                       "polarity": e["polarity"], "score": score,
+                       "updated": e["updated"]}
+                hit.update(supersession.declared_state_fields(e))
+                hits.append(hit)
             hits.sort(key=lambda h: (h["slug"] in pinned, h["score"],
                                      -bm_order.get(h["slug"], unranked),
                                      h["updated"]), reverse=True)

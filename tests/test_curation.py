@@ -465,7 +465,10 @@ def test_run_pass_dense_links_skip_supersede_pair():
     out = curation.run_curation_pass(vault, rezone_and_supersede,
                                      provider="test", now=NOW)
 
-    assert {"op": "supersede", "stale": old, "by": new} in out.effected
+    superseded = [e for e in out.effected if e["op"] == "supersede"]
+    assert len(superseded) == 1
+    assert superseded[0]["stale"] == old and superseded[0]["by"] == new
+    assert len(superseded[0]["transaction_id"]) == 32
     assert not any(e["op"] == "link" and {e["a"], e["b"]} == {old, new}
                    for e in out.effected)
 

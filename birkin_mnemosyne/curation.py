@@ -24,7 +24,9 @@ from .vault_paths import archived_zone
 
 def _snapshot(dex: Mnemosyne) -> dict[str, dict[str, Any]]:
     return {s: {"zone": e["zone"], "type": e["type"],
-                "polarity": e["polarity"], "links": e["links"]}
+                "polarity": e["polarity"], "links": e["links"],
+                "superseded_by": e.get("superseded_by"),
+                "superseded_at": e.get("superseded_at")}
             for s, e in dex.entries().items()
             if not archived_zone(e["zone"])}
 
@@ -56,7 +58,8 @@ def evaluate_plan(vault: Path, plan: dict[str, Any], *, apply: bool = False,
             gate = validate_clamp(plan, dex, snap, now=now)
             accepted = _dense_zone_links(gate.accepted, snap)
         with dex.deferred_save():
-            effected = apply_plan(accepted, vault, dex) if apply else []
+            effected = (apply_plan(accepted, vault, dex, now=now)
+                        if apply else [])
     ops = plan.get("ops", [])
     return CurationOutcome(
         provider=provider, model=model,

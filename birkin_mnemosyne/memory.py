@@ -41,7 +41,7 @@ from .mnemosyne import STEM_MIN as _STEM_MIN
 from .mnemosyne import _script
 from .mnemosyne import normalize_with_offsets as _normalize
 from .mnemosyne import tokenize as _tokenize
-from . import frontmatter, label_frontmatter
+from . import frontmatter, label_frontmatter, supersession
 from .labels import LabelContext, read_labels, suggest_labels
 from .label_values import normalize_labels, yaml_label_list
 from .vault_lock import VaultLock
@@ -202,6 +202,7 @@ class VaultMemory:
                 "zone": entry["zone"] or "inbox",
                 "labels": entry.get("labels", []),
                 "path": self.vault / entry["rel"],
+                **supersession.declared_state_fields(entry),
             })
         return notes
 
@@ -313,14 +314,19 @@ class VaultMemory:
 
     def search(self, query: str, limit: int = 8,
                expansions: Mapping[str, Any] | None = None,
-               labels: Iterable[str] | None = None
+               labels: Iterable[str] | None = None,
+               include_superseded: bool = False
                ) -> list[dict[str, Any]]:
         """Index-backed search (BM25 × dynamics × zone priority). Reads only
         the top ``limit`` note files for snippets — never the whole vault.
         ``expansions``: see :meth:`Mnemosyne.search`. ``labels`` (forwarded
         to the engine) restricts candidate notes to those carrying every
         requested label (AND) before any candidate cut; ``None``/empty
-        preserves scores and ordering."""
+        preserves scores and ordering. ``include_superseded`` is forwarded to
+        the engine: by default notes carrying supersession state are excluded;
+        when included they carry status/superseded_by/superseded_at.  Active
+        hits keep their existing payload.  Provenance fields remain
+        declared-only (#121)."""
         # Use the SAME tokenizer the index/BM25 use (Hangul bigrams included),
         # so the snippet locator finds the tokens that actually matched — a
         # plain whitespace split misses every Korean bigram hit.
@@ -329,7 +335,8 @@ class VaultMemory:
             terms += list(expansion_weights(expansions, terms))
         out: list[dict[str, Any]] = []
         for h in self.dex.search(query, limit=limit, expansions=expansions,
-                                 labels=labels):
+                                 labels=labels,
+                                 include_superseded=include_superseded):
             body = h["summary"]
             text = ""
             try:
@@ -346,7 +353,8 @@ class VaultMemory:
                         "zone": h["zone"] or "inbox",
                         "related": [_slug(t) for t in h["links"][:3]],
                         "labels": h.get("labels", []),
-                        **declared_provenance_fields(text)})
+                        **declared_provenance_fields(text),
+                        **supersession.declared_state_fields(h)})
         return out
 
     def neighbors(self, title: str) -> list[str]:
@@ -444,7 +452,8 @@ class VaultMemory:
         now = datetime.now(timezone.utc)
         by_zone: dict[str, list[tuple[float, dict[str, Any]]]] = {}
         for s, e in dex.entries().items():
-            if archived_zone(e["zone"]) or _is_expired(e):
+            if archived_zone(e["zone"]) or _is_expired(e) \
+                    or supersession.is_superseded(e):
                 continue
             by_zone.setdefault(e["zone"], []).append(
                 (dex.effective_of(s, now), e))

@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+from datetime import datetime
 from pathlib import Path
 
-from . import mnemosyne
+from . import mnemosyne, supersession
 from .identity_reader import parse_sections
 from .mnemosyne import Mnemosyne
+from .review_journal import Change, commit
+from .vault_paths import archived_zone
 
 
 def _append_related(path: Path, dex: Mnemosyne, target_title: str) -> bool:
@@ -31,22 +34,8 @@ def _append_related(path: Path, dex: Mnemosyne, target_title: str) -> bool:
     return True
 
 
-def _append_line(path: Path, dex: Mnemosyne, line: str) -> bool:
-    if dex.key_for_path(path) is None:
-        return False
-    try:
-        text = path.read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return False
-    if line in text:
-        return False
-    mnemosyne.atomic_write(path, text.rstrip() + f"\n\n{line}\n")
-    dex.note_written(path)
-    return True
-
-
 def apply_plan(accepted: list[dict], vault: Path,
-               dex: Mnemosyne) -> list[dict]:
+               dex: Mnemosyne, *, now: datetime | None = None) -> list[dict]:
     bound = dex.entries()
     effected: list[dict] = []
     for op in accepted:
@@ -77,11 +66,67 @@ def apply_plan(accepted: list[dict], vault: Path,
                     effected.append({"op": "link", "a": a, "b": b})
             elif kind == "supersede":
                 st, by = op["stale"], op["by"]
-                ok = _append_line(vault / bound[st]["rel"], dex,
-                                  f"> Superseded by [[{bound[by]['title']}]]")
-                _append_related(vault / bound[by]["rel"], dex, bound[st]["title"])
-                if ok:
-                    effected.append({"op": "supersede", "stale": st, "by": by})
+                try:
+                    if st == by:
+                        raise ValueError("self-supersede")
+                    # Validate against the vault as it is NOW: an earlier op
+                    # of this same plan may have changed either note.
+                    current = dex.entries()
+                    if st not in current or by not in current:
+                        raise ValueError("unknown slug")
+                    stale_entry, replacement_entry = current[st], current[by]
+                    if archived_zone(str(stale_entry.get("zone") or "")):
+                        raise ValueError("source note is archived")
+                    if archived_zone(str(replacement_entry.get("zone") or "")):
+                        raise ValueError("replacement note is archived")
+                    stale_rel = str(stale_entry["rel"])
+                    replacement_rel = str(replacement_entry["rel"])
+                    if stale_rel == replacement_rel:
+                        raise ValueError("a note cannot supersede itself")
+                    edges: dict[str, str | None] = {
+                        str(e["rel"]): (
+                            supersession.state_from_meta(e)[0] or None)
+                        for e in current.values()
+                    }
+                    if supersession.state_from_meta(stale_entry)[0] is not None:
+                        raise ValueError("note already has superseded_by metadata")
+                    if supersession.cycle_from(
+                            replacement_rel,
+                            {**edges, stale_rel: replacement_rel}) is not None:
+                        raise ValueError("supersede cycle")
+                    stale_path = vault / stale_rel
+                    replacement_path = vault / replacement_rel
+                    stale_raw = stale_path.read_bytes()
+                    replacement_raw = replacement_path.read_bytes()
+                    stamp = supersession.utc_stamp(now)
+                    new_stale, new_replacement = supersession.compose_supersede(
+                        stale_raw, replacement_raw,
+                        stale_title=str(stale_entry["title"]),
+                        replacement_title=str(replacement_entry["title"]),
+                        stale_rel=stale_rel, replacement_rel=replacement_rel,
+                        now=now)
+                    # One journaled transaction carries BOTH original images
+                    # and hashes: review_journal.commit restores the exact
+                    # bytes on a handled failure and refuses an unsafe undo.
+                    receipt = commit(
+                        vault, f"curation-supersede:{st}->{by}", "supersede",
+                        "", "first",
+                        (Change(stale_rel, stale_rel, stale_raw, new_stale),
+                         Change(replacement_rel, replacement_rel,
+                                replacement_raw, new_replacement)))
+                    dex.refresh()
+                    bound[st] = {**stale_entry,
+                                 "superseded_by": replacement_rel,
+                                 "superseded_at": stamp}
+                    bound[by] = {**replacement_entry,
+                                 "rel": replacement_rel}
+                    effected.append({
+                        "op": "supersede", "stale": st, "by": by,
+                        "transaction_id": receipt.transaction_id,
+                    })
+                except (ValueError, OSError) as exc:
+                    effected.append({"op": "supersede", "stale": st,
+                                     "by": by, "error": str(exc)})
         except (ValueError, OSError) as exc:
             effected.append({"op": kind, "error": str(exc)})
     return effected

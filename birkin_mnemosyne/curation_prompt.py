@@ -73,10 +73,13 @@ def mechanical_catalog(dex: Mnemosyne, now: datetime | None = None) -> dict[str,
         if archived_zone(e["zone"]):
             continue
         related = [h["slug"] for h in dex.related(s, limit=4)]
-        notes.append({"slug": s, "title": e["title"], "zone": e["zone"] or "inbox",
-                      "type": e["type"], "polarity": e["polarity"],
-                      "summary": e["summary"], "links": e["links"],
-                      "related_candidates": related})
+        note = {"slug": s, "title": e["title"], "zone": e["zone"] or "inbox",
+                "type": e["type"], "polarity": e["polarity"],
+                "summary": e["summary"], "links": e["links"],
+                "related_candidates": related}
+        if e.get("superseded_by"):
+            note["superseded_by"] = e["superseded_by"]
+        notes.append(note)
     zones = sorted({e["zone"] for e in entries.values()
                     if e["zone"] and not archived_zone(e["zone"])})
     stale = [{"slug": s["slug"], "title": s["title"]}
@@ -108,7 +111,14 @@ to null:
 - {{"op": "link", "slug": null, "zone": null, "a": "<slug>", "b": "<slug>", "stale": null, "by": null, "reason": "..."}}
     Record that two notes are related. Link genuinely related notes.
 - {{"op": "supersede", "slug": null, "zone": null, "a": null, "b": null, "stale": "<old-slug>", "by": "<new-slug>", "reason": "..."}}
-    The stale fact is outdated and by replaces it.
+    The stale fact is outdated and by replaces it. The executor records
+    superseded_by (the replacement's vault-relative path) and superseded_at
+    on the stale note, keeps a readable marker and reciprocal link, and hides
+    the stale note from ordinary recall. Neither note is deleted or archived;
+    a note that already has superseded_by, a self-supersede, an archived
+    target and any cycle (A->B->A) are refused. Chains A->B->C are allowed.
+    Do not route a superseded note as current in the INDEX; prefer routing its
+    replacement.
 - {{"op": "archive", "slug": "<slug>", "zone": null, "a": null, "b": null, "stale": null, "by": null, "reason": "..."}}
     Soft-archive a clearly obsolete note. Never archive current facts, notes
     marked polarity=negative, or already well-filed notes.
@@ -163,9 +173,11 @@ def build_plan_prompt(catalog: dict[str, Any], untrusted: str = "") -> str:
     for n in catalog["notes"]:
         rel = ", ".join(n["related_candidates"]) or "-"
         pol = " [NEGATIVE/warning]" if n["polarity"] == "negative" else ""
+        sup = (f" [SUPERSEDED by {n['superseded_by']}]"
+               if n.get("superseded_by") else "")
         body = (n.get("summary") or "").strip()
         notes_lines.append(
-            f"- {n['slug']} -> {n['zone']} -> {n['title']}{pol}: {body} "
+            f"- {n['slug']} -> {n['zone']} -> {n['title']}{pol}{sup}: {body} "
             f"(kw-overlap: {rel})")
     zones = ", ".join(catalog["existing_zones"]) or "(none yet; inbox only)"
     stale = "\n".join(f"- {s['slug']} -> {s['title']}"

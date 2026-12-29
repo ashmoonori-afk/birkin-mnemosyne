@@ -92,8 +92,9 @@ mnemosyne --vault ~/mnemosyne show release-checklist
 0.9.1부터 읽기 전용 상태 보고서 `mnemosyne doctor`가 있고, `mnemosyne search`는
 반복 가능한 `--synonym`, `--keyword`, `--related` 플래그와 `--note-line`을 받습니다.
 `doctor`는 노트 수, INDEX 라우트, 용량, 오래된 노트를 JSON으로 보고하며, 켜진
-INDEX에 고아 문서·대상 없는 라우트·무결성 오류가 있거나 용량 예산을 넘으면
-종료 코드 1을 반환합니다. 검색 플래그는 검색 시점에 쿼리 확장에서 설명하는
+INDEX에 고아 문서·대상 없는 라우트·무결성 오류가 있거나 용량 예산 또는
+슈퍼세션 무결성 문제가 있으면 종료 코드 1을 반환합니다. 또한 읽기 전용
+`supersession` 섹션(개수, 레거시 표시 개수, 무결성 문제)을 담습니다. 검색 플래그는 검색 시점에 쿼리 확장에서 설명하는
 선택적 확장과 같습니다.
 
 외부 Markdown 파일의 확장자는 대소문자를 구분하지 않습니다(`.md`, `.MD`, `.Md`).
@@ -830,6 +831,73 @@ CLI `mnemosyne search`·`show`, Hermes `birkin_memory_search`·
 덧붙이거나 교체해도 provenance 블록은 그대로 보존됩니다. provenance는 토큰화되지
 않고 순위를 바꾸지 않으며, 읽기는 기존 동작 외에 새 쓰기를 하지 않습니다.
 
+## 슈퍼세션(supersession) 상태 (일급 상태, 되돌리기 가능, 모델 없음)
+
+큐레이션 `supersede`는 낡은 노트를 대체된 것으로 표시하며 어느 노트도 삭제하거나
+아카이브하지 않습니다. 낡은 노트의 frontmatter에 다음을 추가합니다.
+
+```yaml
+superseded_by: "infrastructure/server-region-update.md"
+superseded_at: "2026-12-29T09:00:00+00:00"
+```
+
+`superseded_by`는 대체 노트의 **볼트 상대 POSIX 경로**입니다(예:
+`infrastructure/server-region-update.md`). 경로는 제목이나 노트 키가 겹쳐도
+모호하지 않습니다(#116). `superseded_at`은 UTC ISO-8601 시각입니다. 대체
+노트에는 낡은 노트의 볼트 상대 경로를 담는 `supersedes` 인라인 목록을 선택적으로
+추가하며 기존 값에 덧붙입니다. 기존 한 줄 목록이나 스칼라는 병합하지만 여러 줄이거나
+특이한 형식은 바이트 그대로 둡니다. 사람이 읽는 `> Superseded by [[Title]]`
+표시와 상호 `## Related` 링크는 grep과 이력을 위해 유지되지만 **상태는 오직
+frontmatter뿐**입니다. 메타데이터 없는 예전 텍스트 표시는 슈퍼세션 상태가 아니며
+노트를 숨기지 않습니다.
+
+frontmatter 편집은 헤더의 줄 단위로 끼워 넣고 추가한 필드 밖의 모든 바이트(BOM,
+줄바꿈, 주석, 알 수 없는 필드, 본문)를 보존합니다. frontmatter가 없는 노트에는
+최소 헤더를 만듭니다. 닫히지 않았거나 중복 키, 앵커 모호성, 구조적으로 읽을 수 없는
+헤더는 명확한 오류로 거부되고 두 노트 모두 바뀌지 않습니다.
+
+큐레이션 게이트는 자기 자신을 대체하는 것, 이미 `superseded_by` 키가 있는 노트의
+중복·충돌 대체(이력을 덮어쓰지 않음), 아카이브된 원본이나 대체 대상, 그리고
+`superseded_by` 사슬의 순환을 거부합니다. `A -> B -> C` 사슬은 허용되며 대체
+대상이 이미 슈퍼세션 상태여도 됩니다. `apply_plan`은 현재 노트 상태로 같은 불변식을
+다시 검사합니다. 적용된 각 슈퍼세션은 영향을 받은 두 노트의 원본·새 바이트 이미지와
+해시를 담은 하나의 `.mnemosyne-reviews` 트랜잭션이며 `effected` 레코드에
+`transaction_id`가 있습니다. 기존 표면(`mnemosyne undo --transaction`,
+`memory_review_undo(transaction_id, confirm=true)`, `Consolidation.undo`)으로
+되돌리면 두 파일이 바이트 정확하게 복원되며 어느 한쪽의 사후 이미지라도 편집되었다면
+거부됩니다. 한 계획의 여러 supersede 작업은 각각 별도 트랜잭션이고 따로 되돌립니다.
+rezone, link, archive의 기존 동작은 그대로입니다.
+
+일반 회상은 유효한(비어 있지 않은 문자열) `superseded_by`가 있는 노트를 제외합니다.
+Python `Mnemosyne.search`/`VaultMemory.search`, MCP `memory_search`, Hermes
+`birkin_memory_search`, CLI `mnemosyne search`, 레거시 순위 프리페치 모두 기본
+제외입니다. 포함하려면 Python `include_superseded=True`, MCP·Hermes
+`include_superseded: true`, CLI `--include-superseded`를 씁니다. 필터링은 후보
+절단 전에 일어나고 남은 노트의 점수나 순서를 다시 계산하지 않습니다. 활성 결과의
+기존 페이로드·점수·상대 순서는 그대로입니다. 포함한 슈퍼세션 결과에는
+`status: "superseded"`, `superseded_by`, `superseded_at`이 붙으며 활성 결과에는
+`status` 필드가 생기지 않습니다. `memory_get_note`, `mnemosyne show`, Hermes
+get-note는 항상 `status`(`"active"` 또는 `"superseded"`), `superseded_by`,
+`superseded_at`을 보고합니다. 목록은 검사할 수 있도록 아카이브되지 않은 슈퍼세션
+노트를 계속 표시하며 해당 항목에만 상태 필드를 붙입니다. `render()`는 아카이브
+노트처럼 슈퍼세션 노트를 항상 로드되는 다이제스트에서 생략합니다. 만료와 아카이브
+가시성은 바뀌지 않습니다.
+
+인덱스 캐시 스키마는 버전 6이며 오래된 캐시는 다시 만듭니다. SQLite 회상은 저장된
+노트 바이트(마이그레이션 포함)에서 같은 상태를 읽고 `include_superseded`를
+받습니다. 완전한 INDEX와 handoff 프리페치 묶음은 결코 잘라 내지 않습니다. INDEX
+작성자는 슈퍼세션 노트가 아니라 현재 노트를 라우팅해야 합니다. `mnemosyne doctor`는
+`supersession`(`superseded`, `legacy_markers`, `ok`, `issues`)과
+`notes.superseded`를 추가하며 문제 종류는 `broken_target`, `target_archived`,
+`cycle`, `duplicate_key`, `malformed_reference`입니다. 무결성 문제가 있으면 `ok`가
+false가 되고 경고가 추가됩니다. 레거시 텍스트 표시는 개수만 세고 메타데이터로
+취급하지 않습니다.
+
+이 단계는 P1a입니다. `superseded_at`을 기록하지만 `as_of`/`valid_from`/
+`valid_until` 시점 질의와 대체 노트가 이동·아카이브될 때 포인터를 자동 갱신하는
+것은 P1b입니다. 손으로 편집한 `superseded_by` 값도 선언된 상태로 읽으며 doctor가
+끊기거나 순환한 값을 보고합니다.
+
 ## 프로젝트·태스크별 세션 기억 (0.7.0)
 
 모델이나 API 키 없이 진행한 일, 결정, 열린 작업·질문, 다음 단계와 링크를
@@ -1263,6 +1331,14 @@ python benchmarks/bench_korean_embed.py  # 임베딩 베이스라인; [bench] �
 더 많이 아카이브할 수 있습니다(아카이브는 되돌릴 수 있음). 경로 포함과 슬러그
 조회가 하위 레벨 파일 작업도 보호합니다.
 
+적용된 `supersede`는
+[슈퍼세션 상태](#슈퍼세션supersession-상태-일급-상태-되돌리기-가능-모델-없음)에서
+설명한 일급 상태를 기록합니다. 대체 노트의 볼트 상대 경로인 `superseded_by`와
+`superseded_at`을 쓰고, 사람이 읽는 표시와 상호 링크를 유지하며, 낡은 노트를 일반
+회상에서 숨기고, 두 노트를 바이트 정확 복원용으로 저널링합니다. 자기 자신, 중복·충돌,
+아카이브된 대체 대상, 순환 supersede는 쓰기 없이 거부되거나 드롭됩니다. `A -> B -> C`
+같은 사슬은 허용됩니다.
+
 ```python
 from pathlib import Path
 
@@ -1391,18 +1467,18 @@ MCP 파일을 추정하지 않고, 실제 작업 트리에서 실행하는 에�
 
 | 도구 | 하는 일 | 안전한 기본값 |
 |---|---|---|
-| `memory_search` | 스니펫이 있는 BM25 + 감쇠 + 영역 순위 결과. 선택 사항인 `synonyms` / `keywords` / `related` / `note_line`이 쿼리를 넓힘. `labels`(AND) 필터; 생략/`[]` = 필터 없음 | 읽기 전용 |
-| `memory_get_note` | `version`이 있는 전체 노트. 사용으로 집계됨 | - |
-| `memory_list` | 영역별 노트, 페이지네이션. `labels`(AND) 필터와 전체 자격 노트의 `label_counts` | 읽기 전용 |
+| `memory_search` | 스니펫이 있는 BM25 + 감쇠 + 영역 순위 결과. 선택 사항인 `synonyms` / `keywords` / `related` / `note_line`이 쿼리를 넓힘. `labels`(AND) 필터; 생략/`[]` = 필터 없음. `include_superseded=true`면 `status: "superseded"`로 태그된 낡은 노트 포함(기본 제외) | 읽기 전용 |
+| `memory_get_note` | `version`과 `status`/`superseded_by`/`superseded_at`이 있는 전체 노트. 사용으로 집계됨 | - |
+| `memory_list` | 영역별 노트, 페이지네이션. `labels`(AND) 필터와 전체 자격 노트의 `label_counts`. 슈퍼세션 항목에는 선언된 상태 필드가 붙음 | 읽기 전용 |
 | `memory_remember` | 노트 쓰기: `mode="create"` / `"append"` / `"replace"`. `labels`는 None=유지/부재 시 추론, `[]`=제거 | `create`는 절대 덮어쓰지 않음. `replace`는 `expected_version` 필요 |
 | `memory_related` | 한 노트의 기계적 링크 후보 | 읽기 전용 |
 | `memory_forget` | 큐레이션 게이트를 거쳐 노트를 `_archive`로 이동 | `confirm=true`가 아니면 드라이 런. 절대 삭제하지 않음 |
 | `memory_restore` | `_archive`에서 노트를 다시 꺼냄 | - |
 | `memory_curation_catalog` | CurationPlan 작성용 구조화 카탈로그 | 읽기 전용 |
-| `memory_curate` | 결정적 게이트로 CurationPlan/1 실행 | `apply=true`가 아니면 드라이 런 |
+| `memory_curate` | 결정적 게이트로 CurationPlan/1 실행. 적용된 supersede는 메타데이터를 쓰고 두 노트를 저널링하며 `effected`에 `transaction_id`를 돌려줌 | `apply=true`가 아니면 드라이 런 |
 | `memory_review_questions` | 중복·중첩·충돌 가능한 노트 쌍을 사용자에게 질문으로 제시 | 읽기 전용 |
 | `memory_review_apply` | 리뷰 질문에 대한 사용자의 명시적 답 하나를 적용(`drop-*`는 노트를 아카이브, `merge`는 승인된 본문을 씀). 원본 바이트 이미지 둘 다 저널링 | `confirm=true`가 아니면 드라이 런 |
-| `memory_review_undo` | 모든 사후 이미지가 그대로면 리뷰 트랜잭션의 바이트 정확 원본을 복원 | `confirm=true`가 아니면 드라이 런 |
+| `memory_review_undo` | 모든 사후 이미지가 그대로면 리뷰 또는 큐레이션 supersede 트랜잭션의 바이트 정확 원본을 복원. 어느 노트든 편집되었으면 거부 | `confirm=true`가 아니면 드라이 런 |
 | `memory_identity_read` | identity 루트 아래 SOUL/AGENTS 스타일 Markdown을 카탈로그, 순위 섹션, 한 섹션, 또는 전체 파일로 읽음 | 읽기 전용 |
 | `memory_kibitzer_candidates` | 쿼리에 대한 순위 매겨진 라이브 노트 후보, 짧은 발췌 포함. 아카이브·시스템·만료 노트는 건너뜀 | 읽기 전용 |
 | `memory_startup_read` | identity 루트 아래 시작 파일(그들이 MUST READ하는 로컬 파일 포함)을 커버리지 검사와 함께 완전히 읽음 | 읽기 전용 |
@@ -1641,8 +1717,9 @@ mnemosyne store search org/memory.db "ingress dns" --limit 8
 
 스니펫은 저장된 노트 본문과 질의 용어에서 만들어요. 다른 터미널 읽기처럼
 `store search`는 사용 기록을 남기지 않아요. CLI는 질의와 limit만 노출해요.
-`--zone`, `--include-archive`, 레이블, 질의 확장은 아직 라이브러리의
-`SqliteStore.recall` 또는 `ReadOnlySqliteStore.recall`에서 쓸 수 있어요.
+`--zone`, `--include-archive`, 레이블, 질의 확장, 그리고 `include_superseded`
+(각 저장 노트의 frontmatter에서 상태를 읽음)는 라이브러리의 `SqliteStore.recall`
+또는 `ReadOnlySqliteStore.recall`에서 쓸 수 있어요.
 저장소의 의미 검색은 구현되지 않았어요.
 
 `stats`, `outbox`, `search`는 기존에 초기화된 데이터베이스를
