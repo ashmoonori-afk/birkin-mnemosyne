@@ -209,6 +209,60 @@ that saw only the question moved paraphrase MRR from 0.204 to 0.981 and
 upper bound: see
 [Search-time query expansion](https://github.com/ashmoonori-afk/birkin-mnemosyne/blob/main/benchmarks/retrieval/RESULTS.md#latest-main-replay-2026-10-11).
 
+### Recall token budget (optional)
+
+Ranked recall can carry an optional deterministic token budget. It is off by
+default: without `max_tokens`, every surface returns exactly the same payload
+and ordering as before. The estimate is the repository's declared
+`ceil(UTF-8 bytes / 4)` over each complete returned hit's canonical JSON
+(sorted keys, compact separators, UTF-8), metadata included rather than only
+its snippet. It is a conservative byte-based estimate, not a model tokenizer.
+Rank order is preserved and every returned hit stays whole: a hit that does not
+fit the remaining budget is skipped so a smaller later hit can still be
+included; if no hit fits, the top-ranked hit is returned whole and marked
+`over_budget`. `budget` metadata reports `max_tokens`, `used_tokens`,
+`omitted`, `truncated` (`omitted > 0`), `over_budget`
+(`used_tokens > max_tokens`) and `estimator` (`ceil(UTF-8 bytes / 4)`).
+
+- MCP `memory_search` accepts optional `max_tokens` (strict integer
+  1-200000). Omitted or null returns exactly `{"results": hits}`; a set budget
+  adds `budget` metadata and keeps only the packed hits.
+- CLI `mnemosyne search "query" --max-tokens N` adds the same `budget` object
+  to its printed JSON only when the flag is set (1-200000; invalid values exit
+  2). Without it the payload keys and results are unchanged.
+- Hermes `birkin_memory_search` accepts optional `max_tokens` (integer or
+  null, 1-200000). It adds `budget` only when set; omitted or null returns the
+  unchanged `{"success": true, "results": hits}` shape. The JSON schema keeps
+  `additionalProperties: false`.
+- The legacy Hermes ranked lexical prefetch (only when no managed INDEX is
+  enabled and no handoff context exists) opts in separately with
+  `VaultProvider(prefetch_max_tokens=N)` or the environment variable
+  `MNEMOSYNE_PREFETCH_MAX_TOKENS=N`. The constructor keyword takes precedence,
+  and invalid values (including invalid environment text) raise `ValueError`
+  when the provider is constructed. When packing omits hits or returns an
+  over-budget top hit, a visible trailer follows the valid JSON hits:
+  `\n[recall budget: estimated_tokens=<used>, max_tokens=<budget>, omitted=<count>]`.
+  Unset, or when every hit fits, the prefetched string is byte-for-byte
+  unchanged.
+
+The budget never applies to complete reads. Startup bundles, resident or topic
+INDEX views, the INDEX returned by registration, and handoff prefetch remain
+complete and warn rather than truncate. In particular, Hermes `prefetch` keeps
+the complete `StartupReader` bundle when a managed INDEX is enabled and the
+complete handoff bundle when handoff context exists, even if
+`prefetch_max_tokens` is set. For a bounded ranked view use `max_tokens` on
+search, or rely on the host's spill handling for oversized complete bundles.
+See the [Hermes recall budget details](https://github.com/ashmoonori-afk/birkin-mnemosyne/blob/main/integrations/hermes/README.md#optional-recall-budget).
+
+For Python callers, the same pure deterministic packer is available directly:
+
+```python
+from birkin_mnemosyne.token_budget import canonical_json_tokens, pack_items
+
+packed = pack_items(hits, max_tokens=500, cost=canonical_json_tokens)
+print([hit["slug"] for hit in packed.items], packed.metadata())
+```
+
 ## Cross-language recall reranking (hosted, on when you set a key)
 
 Recall can find notes written in another language than the question. When you
@@ -727,6 +781,12 @@ Since 0.9.1 the Hermes provider can do more:
   with unchanged sources reuses the composed context, while source bytes are
   still reread and verified. The Hermes README also documents when the host
   spills oversized recall.
+
+The optional [recall token budget](#recall-token-budget-optional) also covers
+Hermes: `birkin_memory_search` accepts `max_tokens`, and legacy ranked prefetch
+can opt in with `prefetch_max_tokens` or `MNEMOSYNE_PREFETCH_MAX_TOKENS`.
+Complete INDEX and handoff prefetch bundles are never budgeted; see the
+[Hermes recall budget details](https://github.com/ashmoonori-afk/birkin-mnemosyne/blob/main/integrations/hermes/README.md#optional-recall-budget).
 
 ### Context cost (measured fixture)
 

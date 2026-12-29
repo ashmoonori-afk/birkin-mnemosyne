@@ -201,6 +201,57 @@ mem.search(
 모델이 작성했으므로 상한선으로 읽어 주세요:
 [검색 시점 쿼리 확장](https://github.com/ashmoonori-afk/birkin-mnemosyne/blob/main/benchmarks/retrieval/RESULTS.md#latest-main-replay-2026-10-11).
 
+### 회상 토큰 예산(선택)
+
+순위가 매겨진 회상 결과에는 선택적인 결정적 토큰 예산을 적용할 수 있습니다.
+기본값은 꺼져 있고 `max_tokens`가 없으면 모든 표면이 이전과 똑같은 페이로드와
+순서를 반환합니다. 추정치는 저장소가 선언한 `ceil(UTF-8 bytes / 4)`로, 스니펫만이
+아니라 메타데이터를 포함한 반환 히트 전체의 정규(canonical) JSON(키 정렬,
+구분자 압축, UTF-8)을 잽니다. 모델 토크나이저가 아닌 보수적인 바이트 기반
+추정치입니다. 순위는 보존되고 반환 히트는 통째로 유지됩니다. 남은 예산에 들어가지
+않는 히트는 건너뛰므로 뒤의 더 작은 히트가 들어갈 수 있고, 아무 히트도 들어가지
+않으면 1순위 히트를 통째로 반환하며 `over_budget`으로 표시합니다. `budget`
+메타데이터는 `max_tokens`, `used_tokens`, `omitted`, `truncated`(`omitted > 0`),
+`over_budget`(`used_tokens > max_tokens`), `estimator`(`ceil(UTF-8 bytes / 4)`)를
+보고합니다.
+
+- MCP `memory_search`는 선택적 `max_tokens`(엄격한 정수 1~200000)를 받습니다.
+  생략하거나 null이면 정확히 `{"results": hits}`를 반환하고, 예산을 지정하면
+  `budget` 메타데이터를 더해 들어간 히트만 남깁니다.
+- CLI `mnemosyne search "query" --max-tokens N`은 플래그를 준 경우에만 출력 JSON에
+  같은 `budget` 객체를 더합니다(1~200000, 잘못된 값은 종료 코드 2). 플래그가 없으면
+  페이로드 키와 결과가 그대로입니다.
+- Hermes `birkin_memory_search`는 선택적 `max_tokens`(정수 또는 null,
+  1~200000)를 받습니다. 예산을 지정했을 때만 `budget`을 더하며, 생략하거나 null이면
+  기존 `{"success": true, "results": hits}` 모양 그대로입니다. JSON 스키마의
+  `additionalProperties: false`도 유지합니다.
+- Hermes의 기존 순위 기반 어휘 prefetch(관리 INDEX가 꺼져 있고 handoff
+  컨텍스트도 없을 때만)는 `VaultProvider(prefetch_max_tokens=N)` 또는 환경 변수
+  `MNEMOSYNE_PREFETCH_MAX_TOKENS=N`으로 따로 켭니다. 생성자 키워드가 우선하며,
+  잘못된 값(잘못된 환경 변수 문자열 포함)은 provider 생성 시 `ValueError`를 냅니다.
+  패킹이 히트를 생략하거나 예산을 넘는 1순위 히트를 통째로 반환하면 유효한 JSON
+  히트 뒤에 보이는 트레일러가 붙습니다:
+  `\n[recall budget: estimated_tokens=<used>, max_tokens=<budget>, omitted=<count>]`.
+  옵션이 없거나 모든 히트가 들어가면 prefetch 문자열은 바이트 단위로 그대로입니다.
+
+예산은 완전한 읽기에 적용되지 않습니다. 시작 번들, 상주·주제 INDEX 뷰, 등록이
+반환하는 INDEX, handoff prefetch는 예산과 무관하게 완전하며 자르지 않고 경고합니다.
+특히 Hermes `prefetch`는 `prefetch_max_tokens`가 설정되어도 관리 INDEX가 켜져
+있으면 완전한 `StartupReader` 번들을, handoff 컨텍스트가 있으면 완전한 handoff
+번들을 그대로 반환합니다. 예산이 있는 순위 뷰가 필요하면 검색에 `max_tokens`를
+주거나, 너무 큰 완전 번들은 호스트의 spill 처리를 쓰세요. 자세한 내용은
+[Hermes 회상 예산 안내](https://github.com/ashmoonori-afk/birkin-mnemosyne/blob/main/integrations/hermes/README.md#optional-recall-budget)를
+보세요.
+
+Python 호출자는 같은 순수 결정적 패커를 직접 쓸 수 있습니다:
+
+```python
+from birkin_mnemosyne.token_budget import canonical_json_tokens, pack_items
+
+packed = pack_items(hits, max_tokens=500, cost=canonical_json_tokens)
+print([hit["slug"] for hit in packed.items], packed.metadata())
+```
+
 ## 언어를 넘는 회상 재정렬(호스팅 모델, 키를 넣으면 켜짐)
 
 질문과 다른 언어로 쓴 노트도 찾아 줍니다. 판정 모델 키를 설정하면
@@ -691,6 +742,13 @@ AND 필터이며 `null`이나 `[]`는 필터를 켜지 않습니다. 설치·활
   프리페치는 구성된 컨텍스트를 재사용하지만, 소스 바이트는 매번 다시 읽고
   검증합니다. Hermes README는 호스트가 초과 크기 회상을 언제 스필하는지도
   설명합니다.
+
+선택적인 [회상 토큰 예산](#회상-토큰-예산선택)은 Hermes에도 적용됩니다.
+`birkin_memory_search`는 `max_tokens`를 받고, 기존 순위 기반 prefetch는
+`prefetch_max_tokens` 또는 `MNEMOSYNE_PREFETCH_MAX_TOKENS`로 선택적으로 켭니다.
+완전한 INDEX와 handoff prefetch 번들에는 예산이 적용되지 않습니다. 자세한 내용은
+[Hermes 회상 예산 안내](https://github.com/ashmoonori-afk/birkin-mnemosyne/blob/main/integrations/hermes/README.md#optional-recall-budget)를
+보세요.
 
 ### 컨텍스트 비용(측정된 fixture)
 
