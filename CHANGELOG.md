@@ -110,6 +110,20 @@ provider, the vault CLI commands, INDEX, handoffs and semantic retrieval
 remain vault-only and are not wired to SQLite yet; SQLite writes beyond
 migration remain library-only through `SqliteStore`.
 
+### Fixed
+
+- Curation supersede references are bound to each note's vault-relative path
+  frozen at plan start. An earlier link or rezone that reassigns a bare
+  duplicate-stem key to another note no longer retargets a later supersede
+  (the gate and apply use the same plan-start identities); a move of the
+  referenced note itself is followed. `apply_plan` called directly uses the
+  initial index as its frozen binding.
+- Paths written into `superseded_by` or `supersedes` (both source and
+  replacement) are rejected before any write when they contain control
+  characters or line breaks, so an injected CR/LF can never break the header.
+  The gate drops the op with a clear reason and apply reports the error with
+  both notes byte-identical.
+
 ### Unchanged
 
 - Complete startup bundles, resident/topic INDEX views, INDEX registration

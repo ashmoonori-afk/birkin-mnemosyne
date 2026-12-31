@@ -924,6 +924,12 @@ Undo through the existing surface (`mnemosyne undo --transaction`,
 restores both files byte-exact and refuses if either post-image was edited.
 Several supersede operations in one plan are separate transactions and are
 undone separately. Rezone, link and archive keep their existing behavior.
+Plan references are frozen to each note's vault-relative path at plan start:
+an earlier link or rezone that reassigns a bare duplicate-stem key to another
+note never retargets a later supersede, while a move of that same referenced
+note (rezone) is followed to its new path. Paths written into `superseded_by`
+or `supersedes` are refused with a clear error when they contain control
+characters or line breaks, before either file is touched.
 
 Ordinary recall excludes notes with a valid (non-empty string)
 `superseded_by`: Python `Mnemosyne.search` / `VaultMemory.search`, MCP

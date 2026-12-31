@@ -12,6 +12,7 @@ from .curation_contract import (
     sanitize_summary,
 )
 from .curation_gate import _dense_zone_links, validate_clamp
+from . import supersession
 from .curation_prompt import (
     build_plan_prompt,
     extract_plan,
@@ -54,11 +55,16 @@ def evaluate_plan(vault: Path, plan: dict[str, Any], *, apply: bool = False,
     with VaultLock(vault).hold():
         if apply:
             dex.refresh()
+            # Freeze reference -> vault-relative path once for the whole plan;
+            # the gate and apply use these exact identities.
+            plan_bindings = supersession.freeze_bindings(dex.entries())
             snap = _snapshot(dex)
-            gate = validate_clamp(plan, dex, snap, now=now)
+            gate = validate_clamp(plan, dex, snap, now=now,
+                                  bindings=plan_bindings)
             accepted = _dense_zone_links(gate.accepted, snap)
         with dex.deferred_save():
-            effected = (apply_plan(accepted, vault, dex, now=now)
+            effected = (apply_plan(accepted, vault, dex, now=now,
+                                   bindings=plan_bindings)
                         if apply else [])
     ops = plan.get("ops", [])
     return CurationOutcome(

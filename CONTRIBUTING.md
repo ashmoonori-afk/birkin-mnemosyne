@@ -39,7 +39,10 @@ creation is allowed.
   note images in one review transaction and are byte-exact reversible; legacy
   text-only markers are not state. Ordinary recall excludes superseded notes
   by default without rescoring remaining hits; complete INDEX and handoff
-  bundles stay untouched.
+  bundles stay untouched. Plan references freeze to notes' vault-relative
+  paths at plan start (an ambiguous bare stem cannot be retargeted by an
+  earlier link/rezone), and paths with control characters or line breaks are
+  never written into frontmatter.
 - INDEX routing is additive and idempotent. Writes do not remove routes or
   automatically reroute a note, and complete startup reads are never silently
   truncated.

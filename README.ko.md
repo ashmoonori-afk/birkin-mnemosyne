@@ -867,6 +867,11 @@ frontmatter 편집은 헤더의 줄 단위로 끼워 넣고 추가한 필드 밖
 되돌리면 두 파일이 바이트 정확하게 복원되며 어느 한쪽의 사후 이미지라도 편집되었다면
 거부됩니다. 한 계획의 여러 supersede 작업은 각각 별도 트랜잭션이고 따로 되돌립니다.
 rezone, link, archive의 기존 동작은 그대로입니다.
+계획 참조는 계획 시작 시점의 각 노트 볼트 상대 경로에 고정됩니다. 같은 줄기(stem)의
+중복 노트에서 bare 키를 다른 파일로 재배정하는 앞선 link/rezone이 있어도 뒤의
+supersede 대상은 바뀌지 않으며, 참조된 노트 자체가 rezone으로 이동하면 그 이동한
+경로를 따라갑니다. `superseded_by` 또는 `supersedes`에 쓰는 경로에 제어 문자나
+줄바꿈이 있으면 어느 파일도 건드리기 전에 명확한 오류로 거부합니다.
 
 일반 회상은 유효한(비어 있지 않은 문자열) `superseded_by`가 있는 노트를 제외합니다.
 Python `Mnemosyne.search`/`VaultMemory.search`, MCP `memory_search`, Hermes

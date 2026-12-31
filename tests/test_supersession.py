@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import importlib.util
 import json
+import os
 import zlib
 from datetime import datetime, timezone
 from pathlib import Path
@@ -26,6 +27,7 @@ from birkin_mnemosyne import (
     VaultMemory,
     curation,
     frontmatter,
+    supersession,
 )
 from birkin_mnemosyne.doctor import diagnose_vault
 from birkin_mnemosyne.memory import VaultMemory as _VaultMemory
@@ -40,6 +42,10 @@ OLD = "knowledge/old-region.md"
 NEW = "knowledge/new-region.md"
 MID = "knowledge/mid-region.md"
 FINAL = "knowledge/final-region.md"
+PLAN_A = "a/plan.md"
+PLAN_B = "b/plan.md"
+PLAN_REPL = "knowledge/new-plan.md"
+PLAN_OTHER = "knowledge/other.md"
 
 
 def _vault(tmp_path: Path) -> tuple[VaultMemory, Path]:
@@ -74,6 +80,27 @@ def _old_new(vault: Path, *, old_extra: str = "", new_extra: str = "") -> None:
                                  old_extra))
     _write_raw(vault, NEW, _note("New region", "The region is us-east. sharedtoken",
                                  new_extra))
+
+
+def _same_stem_vault(tmp_path: Path):
+    """Two notes share the title/stem ``plan``; the bare slug belongs to b."""
+    _memory, vault = _vault(tmp_path)
+    a = _write_raw(vault, PLAN_A, _note(
+        "Plan", "version A plan body sharedtoken"))
+    b = _write_raw(vault, PLAN_B, _note(
+        "Plan", "version B plan body sharedtoken"))
+    other = _write_raw(vault, PLAN_OTHER, _note(
+        "Other", "other note sharedtoken"))
+    repl = _write_raw(vault, PLAN_REPL, _note(
+        "New plan", "replacement sharedtoken"))
+    os.utime(a, (1_700_000_000, 1_700_000_000))
+    os.utime(other, (1_700_000_000, 1_700_000_000))
+    os.utime(repl, (1_700_000_000, 1_700_000_000))
+    os.utime(b, (1_700_000_100, 1_700_000_100))   # newest: owns bare "plan"
+    dex = Mnemosyne(vault)
+    keys = {key: entry["rel"] for key, entry in dex.entries().items()}
+    assert keys["plan"] == PLAN_B and keys["a/plan"] == PLAN_A
+    return vault, a, b, other, repl
 
 
 # -- apply, metadata, preservation, refusal ----------------------------------
@@ -198,6 +225,223 @@ def test_supersedes_existing_multiline_form_is_left_untouched(tmp_path: Path) ->
     # rewritten, while the reciprocal Related link is still added.
     assert "supersedes:\n  - knowledge/earlier.md\n" in text
     assert "- [[Old region]]" in text
+
+
+@pytest.mark.parametrize("bad", [
+    "knowledge/bad\nname.md",
+    "knowledge/bad\rname.md",
+    "knowledge/bad\r\nname.md",
+    "knowledge/bad\x00name.md",
+    "knowledge/bad\x1fname.md",
+    "knowledge/bad\x7fname.md",
+    "knowledge/bad\x85name.md",
+    "knowledge/bad\u2028name.md",
+    "knowledge/bad\u2029name.md",
+])
+def test_reference_path_validation_refuses_control_and_line_breaks(bad: str) -> None:
+    with pytest.raises(supersession.SupersessionError,
+                       match="control characters or line breaks"):
+        supersession.validate_reference_path(bad)
+    # A safe vault-relative path (including spaces/unicode) is returned as is.
+    for good in (OLD, "knowledge/my note (v2).md", "knowledge/한글.md"):
+        assert supersession.validate_reference_path(good) == good
+    with pytest.raises(supersession.SupersessionError, match="empty path"):
+        supersession.validate_reference_path("")
+
+
+def test_compose_refuses_line_breaks_in_either_written_path() -> None:
+    stale_raw = _note("Old region", "Old body.").encode("utf-8")
+    replacement_raw = _note("New region", "New body.").encode("utf-8")
+    for stale_rel, replacement_rel in (
+        ("knowledge/bad\nold.md", NEW),
+        (OLD, "knowledge/bad\rnew.md"),
+        ("knowledge/bad\u2028old.md", NEW),
+    ):
+        with pytest.raises(supersession.SupersessionError,
+                           match="control characters or line breaks"):
+            supersession.compose_supersede(
+                stale_raw, replacement_raw,
+                stale_title="Old region", replacement_title="New region",
+                stale_rel=stale_rel, replacement_rel=replacement_rel, now=NOW)
+    # Originals are never modified by the pure composition/refusal.
+    assert stale_raw == _note("Old region", "Old body.").encode("utf-8")
+    assert replacement_raw == _note("New region", "New body.").encode("utf-8")
+
+
+@pytest.mark.parametrize("bad_value", [
+    "knowledge/bad\nname.md", "knowledge/bad\rname.md",
+    "knowledge/bad\u2028name.md", "knowledge/bad\x00name.md",
+])
+@pytest.mark.parametrize("bad_field", ["stale", "by"])
+def test_gate_and_apply_refuse_control_characters_in_bound_paths_before_writing(
+        tmp_path: Path, bad_field: str, bad_value: str) -> None:
+    _memory, vault = _vault(tmp_path)
+    _old_new(vault)
+    dex = Mnemosyne(vault)
+    dex.refresh()
+    snap = curation._snapshot(dex)
+    before = {OLD: (vault / OLD).read_bytes(),
+              NEW: (vault / NEW).read_bytes()}
+    bindings = {
+        "old-region": bad_value if bad_field == "stale" else OLD,
+        "new-region": bad_value if bad_field == "by" else NEW,
+    }
+    plan = {"plan_version": 1, "summary": "bad path", "ops": [
+        {"op": "supersede", "stale": "old-region", "by": "new-region"}]}
+    gated = curation.validate_clamp(
+        plan, dex, snap, now=NOW, bindings=bindings)
+    assert gated.accepted == [] and len(gated.dropped) == 1
+    assert gated.dropped[0].reason == supersession.UNSAFE_PATH_MESSAGE
+
+    from birkin_mnemosyne.curation_apply import apply_plan
+    records = apply_plan(
+        [{"op": "supersede", "stale": "old-region", "by": "new-region"}],
+        vault, dex, now=NOW, bindings=bindings)
+    record, = records
+    assert "error" in record and "transaction_id" not in record
+    assert "control characters or line breaks" in record["error"]
+    assert {OLD: (vault / OLD).read_bytes(),
+            NEW: (vault / NEW).read_bytes()} == before
+    assert not list(vault.glob(".mnemosyne-reviews/*.json"))
+
+
+# -- path-stable plan references (same-stem duplicate notes) -----------------
+
+def test_link_rekey_does_not_retarget_later_supersede_full_plan_path(
+        tmp_path: Path) -> None:
+    vault, a, b, other, repl = _same_stem_vault(tmp_path)
+    before_a, before_b = a.read_bytes(), b.read_bytes()
+    ops = [
+        {"op": "link", "a": "a/plan", "b": "other"},
+        {"op": "supersede", "stale": "plan", "by": "new-plan"},
+    ]
+    dry = _apply(vault, ops, apply=False)
+    assert dry.accepted == ops and dry.dropped == []
+    assert a.read_bytes() == before_a and b.read_bytes() == before_b
+
+    out = _apply(vault, ops, apply=True)
+    assert out.accepted == ops and out.dropped == []
+    assert [e["op"] for e in out.effected] == ["link", "supersede"]
+    record = out.effected[1]
+    assert record["stale"] == "plan" and record["by"] == "new-plan"
+    assert len(record["transaction_id"]) == 32
+
+    # The link updated a/plan.md (and made it the newest same-stem file), but
+    # "plan" still names the note it named at plan start: b/plan.md.
+    meta_a, _ = frontmatter.parse(a.read_text(encoding="utf-8"))
+    meta_b, body_b = frontmatter.parse(b.read_text(encoding="utf-8"))
+    assert "superseded_by" not in meta_a and "superseded_at" not in meta_a
+    assert "- [[Other]]" in a.read_text(encoding="utf-8")
+    assert "Superseded by" not in a.read_text(encoding="utf-8")
+    assert meta_b["superseded_by"] == PLAN_REPL
+    assert meta_b["superseded_at"] == STAMP
+    assert "> Superseded by [[New plan]]" in body_b
+    meta_repl, _ = frontmatter.parse(repl.read_text(encoding="utf-8"))
+    assert meta_repl["supersedes"] == [PLAN_B]
+    assert "- [[Plan]]" in repl.read_text(encoding="utf-8")
+    assert [e["op"] for e in out.effected if e["op"] == "supersede"] == [
+        "supersede"]
+    # The other same-stem note was neither superseded nor journaled.
+    journal = json.loads((
+        vault / ".mnemosyne-reviews" / f"{record['transaction_id']}.json"
+    ).read_text(encoding="utf-8"))
+    assert {c["source"] for c in journal["changes"]} == {PLAN_B, PLAN_REPL}
+
+
+def test_rezone_rekey_after_link_still_targets_plan_start_note(
+        tmp_path: Path) -> None:
+    vault, a, b, _other, repl = _same_stem_vault(tmp_path)
+    ops = [
+        {"op": "link", "a": "a/plan", "b": "other"},
+        {"op": "rezone", "slug": "a/plan", "zone": "infrastructure"},
+        {"op": "supersede", "stale": "plan", "by": "new-plan"},
+    ]
+    out = _apply(vault, ops, apply=True)
+    assert out.dropped == []
+    assert [e["op"] for e in out.effected] == ["link", "rezone", "supersede"]
+    # a/plan.md moved to infrastructure/plan.md and kept its link, but was not
+    # marked stale; b/plan.md is still the note bound to bare "plan".
+    moved_a = vault / "infrastructure" / "plan.md"
+    assert moved_a.is_file() and not a.exists()
+    meta_moved, _ = frontmatter.parse(moved_a.read_text(encoding="utf-8"))
+    assert "superseded_by" not in meta_moved and "- [[Other]]" in (
+        moved_a.read_text(encoding="utf-8"))
+    meta_b, _ = frontmatter.parse(b.read_text(encoding="utf-8"))
+    assert meta_b["superseded_by"] == PLAN_REPL
+    meta_repl, _ = frontmatter.parse(repl.read_text(encoding="utf-8"))
+    assert meta_repl["supersedes"] == [PLAN_B]
+
+
+def test_run_curation_pass_keeps_plan_start_binding_for_same_stem(
+        tmp_path: Path) -> None:
+    vault, a, b, _other, repl = _same_stem_vault(tmp_path)
+    before_a = a.read_bytes()
+
+    def complete(_prompt: str) -> str:
+        return json.dumps({"plan_version": 1, "summary": "update plan", "ops": [
+            {"op": "link", "a": "a/plan", "b": "other"},
+            {"op": "supersede", "stale": "plan", "by": "new-plan"},
+        ]})
+
+    out = curation.run_curation_pass(
+        vault, complete, provider="test", now=NOW)
+    assert out.dropped == []
+    assert [e["op"] for e in out.effected] == ["link", "supersede"]
+    assert len(out.effected[1]["transaction_id"]) == 32
+    meta_a, _ = frontmatter.parse(a.read_text(encoding="utf-8"))
+    assert "superseded_by" not in meta_a
+    assert "- [[Other]]" in a.read_text(encoding="utf-8")
+    assert a.read_bytes() != before_a   # the link itself did edit a/plan.md
+    meta_b, _ = frontmatter.parse(b.read_text(encoding="utf-8"))
+    assert meta_b["superseded_by"] == PLAN_REPL
+    assert meta_b["superseded_at"] == STAMP
+    meta_repl, _ = frontmatter.parse(repl.read_text(encoding="utf-8"))
+    assert meta_repl["supersedes"] == [PLAN_B]
+
+
+def test_supersede_follows_moved_stale_note_and_moved_replacement(
+        tmp_path: Path) -> None:
+    vault, _a, b, _other, repl = _same_stem_vault(tmp_path)
+    ops = [
+        {"op": "rezone", "slug": "plan", "zone": "infrastructure"},
+        {"op": "rezone", "slug": "new-plan", "zone": "infrastructure"},
+        {"op": "supersede", "stale": "plan", "by": "new-plan"},
+    ]
+    out = _apply(vault, ops, apply=True)
+    assert out.dropped == []
+    assert [e["op"] for e in out.effected] == [
+        "rezone", "rezone", "supersede"]
+    assert len(out.effected[2]["transaction_id"]) == 32
+    moved_stale = vault / "infrastructure" / "plan.md"
+    moved_repl = vault / "infrastructure" / "new-plan.md"
+    assert moved_stale.is_file() and moved_repl.is_file()
+    assert not b.exists() and not repl.exists()
+    meta_stale, _ = frontmatter.parse(moved_stale.read_text(encoding="utf-8"))
+    meta_repl, _ = frontmatter.parse(moved_repl.read_text(encoding="utf-8"))
+    assert meta_stale["superseded_by"] == "infrastructure/new-plan.md"
+    assert meta_repl["supersedes"] == ["infrastructure/plan.md"]
+    # a/plan.md never became the target despite the moves/rekeying.
+    meta_a, _ = frontmatter.parse((vault / PLAN_A).read_text(encoding="utf-8"))
+    assert "superseded_by" not in meta_a
+    assert "- [[Other]]" not in (vault / PLAN_A).read_text(encoding="utf-8")
+
+
+def test_single_op_apply_plan_uses_plan_start_identity(tmp_path: Path) -> None:
+    vault, a, b, _other, repl = _same_stem_vault(tmp_path)
+    before_a = a.read_bytes()
+    dex = Mnemosyne(vault)
+    dex.refresh()
+    from birkin_mnemosyne.curation_apply import apply_plan
+    records = apply_plan(
+        [{"op": "supersede", "stale": "plan", "by": "new-plan"}],
+        vault, dex, now=NOW)
+    record, = records
+    assert record["op"] == "supersede" and "transaction_id" in record
+    assert a.read_bytes() == before_a
+    meta_b, _ = frontmatter.parse(b.read_text(encoding="utf-8"))
+    assert meta_b["superseded_by"] == PLAN_REPL
+    meta_repl, _ = frontmatter.parse(repl.read_text(encoding="utf-8"))
+    assert meta_repl["supersedes"] == [PLAN_B]
 
 
 # -- curation gate safety -----------------------------------------------------

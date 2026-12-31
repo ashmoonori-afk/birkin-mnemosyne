@@ -22,6 +22,7 @@ or structurally ambiguous headers are refused before anything is written.
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from datetime import datetime, timezone
 from typing import Any
 
@@ -34,10 +35,32 @@ SUPERSEDED_KEYS = (SUPERSEDED_BY, SUPERSEDED_AT)
 KEY_RE = re.compile(rb"^([A-Za-z_][A-Za-z0-9_-]*)[ \t]*:")
 LIST_ITEM_RE = re.compile(rb"^-[ \t]")
 _HEADER_LINE_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_-]*)[ \t]*:(.*)$", re.S)
+_PATH_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
+UNSAFE_PATH_MESSAGE = "unsafe note path: control characters or line breaks"
 
 
 class SupersessionError(ValueError):
     """A supersede that must be refused without writing either note."""
+
+
+def validate_reference_path(value: object) -> str:
+    """Return a path safe to write as a frontmatter reference, or raise.
+
+    The value written to ``superseded_by`` / ``supersedes`` must be one line:
+    a raw CR, LF or other control/line-separator character would break the
+    quoted YAML scalar (or the header itself), so it is refused before any
+    file is touched.
+    """
+    if not isinstance(value, str) or not value:
+        raise SupersessionError("unsafe note path: empty path")
+    if _PATH_CONTROL_RE.search(value):
+        raise SupersessionError(UNSAFE_PATH_MESSAGE)
+    return value
+
+
+def freeze_bindings(entries: Mapping[str, Mapping[str, Any]]) -> dict[str, str]:
+    """Plan-start reference (slug/key) -> vault-relative POSIX path."""
+    return {str(key): str(entry["rel"]) for key, entry in entries.items()}
 
 
 def _scalar(value: str) -> str:
@@ -319,7 +342,9 @@ def compose_supersede(
     Every check and every byte transformation happen before any file is
     touched.  The caller journals both original images in one transaction.
     """
-    if not stale_rel or not replacement_rel or stale_rel == replacement_rel:
+    stale_rel = validate_reference_path(stale_rel)
+    replacement_rel = validate_reference_path(replacement_rel)
+    if stale_rel == replacement_rel:
         raise SupersessionError("a note cannot supersede itself")
     stale_text = _decode(stale_raw)
     replacement_text = _decode(replacement_raw)

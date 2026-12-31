@@ -117,6 +117,10 @@ to null:
     the stale note from ordinary recall. Neither note is deleted or archived;
     a note that already has superseded_by, a self-supersede, an archived
     target and any cycle (A->B->A) are refused. Chains A->B->C are allowed.
+    References mean the notes listed at plan start: an earlier link/rezone on
+    another same-stem file never retargets a later supersede, and a move of
+    the referenced note itself is followed. Paths containing control
+    characters or line breaks are refused.
     Do not route a superseded note as current in the INDEX; prefer routing its
     replacement.
 - {{"op": "archive", "slug": "<slug>", "zone": null, "a": null, "b": null, "stale": null, "by": null, "reason": "..."}}
