@@ -893,6 +893,10 @@ can opt in with `prefetch_max_tokens` or `MNEMOSYNE_PREFETCH_MAX_TOKENS`.
 Complete INDEX and handoff prefetch bundles are never budgeted; see the
 [Hermes recall budget details](https://github.com/ashmoonori-afk/birkin-mnemosyne/blob/main/integrations/hermes/README.md#optional-recall-budget).
 
+Set `MNEMOSYNE_PREFETCH_SKIP_REPEATS=1` to skip snippets that ranked prefetch
+already returned from the same note revision in this conversation. A different
+passage in the same note remains eligible. Compression clears that history.
+
 ### Context cost (measured fixture)
 
 On a representative synthetic fixture — a full startup JSON with one

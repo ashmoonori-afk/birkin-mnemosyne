@@ -849,6 +849,10 @@ AND 필터이며 `null`이나 `[]`는 필터를 켜지 않습니다. 설치·활
 [Hermes 회상 예산 안내](https://github.com/ashmoonori-afk/birkin-mnemosyne/blob/main/integrations/hermes/README.md#optional-recall-budget)를
 보세요.
 
+`MNEMOSYNE_PREFETCH_SKIP_REPEATS=1`을 설정하면 순위 기반 prefetch가 이번 대화에서
+이미 보낸 구절을 건너뜁니다. 같은 노트의 다른 구절은 계속 검색 결과에 포함될 수 있습니다.
+노트 내용이 바뀌면 해당 노트의 기록이, 대화를 압축하면 전체 기록이 초기화됩니다.
+
 ### 컨텍스트 비용(측정된 fixture)
 
 등록된 프로젝트 노트 하나와 기존 범위 handoff가 있는 전체 시작 JSON fixture에서

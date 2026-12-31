@@ -1362,3 +1362,36 @@ def test_cli_temporal_window_overflow_exits_two(tmp_path, query, anchor):
     assert result.returncode == 2
     assert b"outside the supported calendar range" in result.stderr
     assert digests(vault) == before
+
+
+def test_hermes_temporal_search_coexists_with_prefetch_dedup_and_budget(tmp_path):
+    """Merge regression: #126 prefetch dedup plus P2 prefetch budget and P3b
+    temporal search options all live on the same provider without interfering."""
+    instance = hermes_module.VaultProvider(
+        prefetch_max_tokens=200000, prefetch_skip_repeats=True)
+    instance.initialize("merge-temporal-prefetch", hermes_home=str(tmp_path))
+    try:
+        vault = hermes_vault(tmp_path)
+        write_note(vault, "hermes-recent-note", "binary hermes body",
+                   created="2026-09-30", updated="2026-09-30",
+                   zone="knowledge", title="Hermes recent note")
+        temporal = hermes_call(instance, query="last week", temporal=True,
+                               time_anchor="2026-10-11")
+        assert temporal["success"]
+        assert temporal["results"][0]["title"] == "hermes-recent-note"
+        assert temporal["results"][0]["temporal_rank"] == 1
+        # Budgeted legacy prefetch still works and delivers the note once;
+        # the next identical prefetch skips the already-sent revision/snippet.
+        first = instance.prefetch("binary hermes")
+        assert "hermes-recent-note" in first
+        assert "budget" not in first
+        assert instance.prefetch("binary hermes") == ""
+        # Prefetch dedup state does not alter temporal search or its filters.
+        assert hermes_call(instance, query="last week", temporal=True,
+                           time_anchor="2026-10-11") == temporal
+        filtered = hermes_call(
+            instance, query="last week", temporal=True,
+            time_anchor="2026-10-11", updated_after="2026-10-01")
+        assert filtered["success"] and filtered["results"] == []
+    finally:
+        instance.shutdown()
