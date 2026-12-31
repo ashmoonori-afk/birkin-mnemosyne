@@ -13,8 +13,10 @@
   and prompt are bounded (40 notes, 2000 chars per note, 32000 total, newest
   first then path), list only active non-archived/non-expired/non-superseded
   raw stated notes outside `observations/`, exclude derived/evidence-backed or
-  malformed provenance, and frame note text as untrusted data never
-  instructions. Optional external `complete(prompt: str) -> str` is the only
+  malformed provenance and notes with an unclosed first `---` header
+  (pseudo-header lines are never catalogued, prompted or quotable as
+  evidence), and frame note text as untrusted data never instructions.
+  Optional external `complete(prompt: str) -> str` is the only
   model seam; `parse_observation_plan` is strict for one bare or fenced JSON
   object (`ObservationPlan/1`, only `observe` ops, only derived
   `deduced`/`induced`/`observation` bases, unknown ops/keys such as
@@ -25,10 +27,15 @@
   existing notes, no target overwrite, at most 20 evidence items, exact
   single-line quote substring verification in the resolved raw note body
   (case/whitespace sensitive, stronger than read locators), verified/recomputed
-  `quote_sha256`, optional exact existing Markdown heading `selector`, unique
-  source resolution by exact key then vault path/title slug, `induced`
-  distinct-source and `observation` count minimums, recomputed `proof_count`,
-  caller-supplied `generated_by`/`generated_at`. Accepted notes are new
+  `quote_sha256`, optional exact existing Markdown heading `selector` outside
+  backtick/tilde code fences (unclosed fences hide later headings), unique
+  source resolution by exact key then vault path/title slug, identical
+  evidence deduplication (same resolved source, normalized quote and selector
+  when present) before `deduced`/`induced`/`observation` minimums and
+  recomputed `proof_count`, caller-supplied `generated_by`/`generated_at`.
+  Repeated identical items never add proof; a `deduced` op keeps count 1,
+  while an `observation`/`induced` op left short is dropped with a reason and
+  stored evidence has no duplicates. Accepted notes are new
   `observations/<slug>.md` files with `type: topic`, empty tags/labels and
   validated frontmatter provenance rendered by `format_provenance`; raw notes
   are never edited, archived, superseded or deleted. Preview (`apply=False`)
@@ -38,7 +45,12 @@
   `undo_observation_transaction`, `Consolidation.undo` or MCP
   `memory_review_undo` removes created files only while every byte image is
   unchanged, refuses edited/missing committed images, accepts only direct
-  `observations/<name>.md` journal paths and cannot target raw notes. Handled
+  `observations/<name>.md` journal paths and cannot target raw notes.
+  `undo_observation_transaction` accepts only observation creation journals
+  (validates the receipt kind before any restoration) and refuses ordinary
+  review/curation/handoff transaction ids without changing files; the ordinary
+  `Consolidation.undo` path and MCP `memory_review_undo` still undo both kinds,
+  and a missing/tampered kind is refused as malformed. Handled
   failures roll back; uncertain failures leave a recoverable
   `recovery-required` journal. Reruns are refused without overwriting. No
   supersession fields are written; conflict resolution stays deferred.
@@ -49,6 +61,13 @@
   README.ko.md, this changelog and the Hermes provider README document the
   opt-in API/MCP surface, limits, structural-only verification and journal
   behavior.
+- Review tightening: `undo_observation_transaction` now refuses ordinary
+  review/curation/handoff transactions before touching any file; unclosed
+  frontmatter notes are excluded from raw evidence; duplicate evidence items
+  are collapsed before proof/basis counts; and `selector` headings must be
+  outside fenced code blocks (unclosed fences extend to the end of the body).
+  New tests cover the owner fixtures, fence variants and receipt-kind
+  tampering; ordinary review undo and observation undo keep working.
 - Optional deterministic token budgets for ranked recall. MCP `memory_search`,
   Hermes `birkin_memory_search` and CLI `mnemosyne search --max-tokens` accept
   an integer budget from 1 to 200000 and report `budget` metadata only when one

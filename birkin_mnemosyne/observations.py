@@ -43,12 +43,21 @@ whitespace-sensitive; no paraphrase, normalization or fuzzy match). This is
 stronger than the read contract, which also accepts selector- or hash-only
 evidence. ``quote_sha256``, if supplied, must match and is always recomputed
 for the stored item. An optional ``selector`` must be an exact ATX Markdown
-heading line (``#``..``######`` plus text) present in that source body; line
-ranges and other locator forms are refused. Selector existence is verified;
-the gate does not verify that the quote lies under that heading.
+heading line (``#``..``######`` plus text) present in that source body outside
+fenced code blocks. Backtick/tilde fences follow CommonMark-ish closing rules;
+an unclosed fence extends to the end of the body, so headings after it are
+ignored (headings before it still count). Line ranges and other locator forms
+are refused. Selector existence is verified; the gate does not verify that the
+quote lies under that heading.
 
-Bases: ``deduced`` needs at least one evidence item; ``observation`` needs at
-least two evidence items (sources may repeat); ``induced`` needs at least two
+Identical evidence items (same resolved source, normalized quote and selector
+when present) are collapsed before support minimums and ``proof_count`` are
+computed: duplicates never add proof or satisfy a minimum. A ``deduced`` op
+with repeated identical items is accepted with the deduplicated count; an
+``observation`` or ``induced`` op left with fewer than two distinct evidence
+items is dropped with a reason. Bases: ``deduced`` needs at least one evidence
+item; ``observation`` needs at least two distinct evidence items (sources may
+repeat with different quotes); ``induced`` needs at least two distinct
 evidence items resolving to at least two distinct source notes. ``stated`` is
 never generated. ``proof_count`` is recomputed from the accepted evidence,
 never trusted from the plan. ``generated_by`` (at most 200 chars) and
@@ -69,10 +78,13 @@ notes carrying supersession/inactive metadata (``superseded_by``,
 ``superseded_at``, ``superseded``, ``replaced_by`` truthy values;
 ``active: false``; ``status`` superseded/archived/expired/inactive), notes in
 the reserved ``observations`` zone, notes whose header declares derived or
-evidence-backed provenance, and notes with malformed provenance are refused.
-A note whose header declares no provenance, or declares valid ``stated`` with
-no evidence, is raw. The persisted canonical ``source`` is the resolved
-note's **vault-relative POSIX path**.
+evidence-backed provenance, notes with malformed provenance, and notes whose
+first ``---`` line (BOM allowed) never closes with another ``---`` line are
+refused. The latter are also excluded from the catalog/prompt so pseudo-header
+lines are never offered as evidence. A note whose header declares no
+provenance, or declares valid ``stated`` with no evidence, is raw.
+The persisted canonical ``source`` is the resolved note's **vault-relative
+POSIX path**.
 
 Write safety
 ------------
@@ -92,10 +104,12 @@ journal under ``.mnemosyne-reviews/`` (manifest version 2,
 created while they still match its written bytes; an uncertain failure leaves
 the journal ``recovery-required``. Undo removes created files only if every
 byte image is unchanged, refuses edited/missing committed images, accepts
-only direct ``observations/<name>.md`` paths and never touches raw notes. Use
-``undo_observation_transaction``, ``Consolidation.undo`` or the MCP
-``memory_review_undo`` tool. Journals recover handled failures, not abrupt
-process loss during publication.
+only direct ``observations/<name>.md`` paths and never touches raw notes.
+``undo_observation_transaction`` accepts only observation creation journals
+and refuses ordinary review/curation/handoff transactions before any
+restoration; ``Consolidation.undo`` and the MCP ``memory_review_undo`` tool
+handle both kinds. Journals recover handled failures, not abrupt process loss
+during publication.
 
 The gate checks structural grounding only: exact substring presence, hashes,
 heading existence and support counts. It does not judge whether a quote
@@ -128,6 +142,7 @@ from .review_journal import (
     Receipt,
     ReviewError,
     commit_creations,
+    transaction_kind,
     undo_receipt,
 )
 from .vault_lock import VaultLock
@@ -192,6 +207,7 @@ _REQUIRED_OP_KEYS = ("op", "title", "body", "basis", "evidence")
 _HEADING_LINE_RE = re.compile(r"^#{1,6}[ \t]+\S")
 _FENCE_RE = re.compile(r"```(?:(?i:json))?[ \t]*(?:\r?\n)?(.*?)(?:\r?\n)?```",
                        re.DOTALL)
+_FENCE_OPEN_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 _INACTIVE_STATUSES = frozenset(("superseded", "archived", "expired", "inactive"))
 
 
@@ -267,6 +283,22 @@ def _is_expired_metadata(meta: Mapping[str, Any], today: date) -> bool:
         return False
 
 
+def _has_unclosed_frontmatter(text: str) -> bool:
+    """True for a first ``---`` line (BOM allowed) with no closing ``---`` line.
+
+    Uses the same opener/closer rule as :func:`frontmatter.split_frontmatter`;
+    such a header is never partially parsed into metadata and cannot become a
+    clean raw evidence source.
+    """
+    text = text.removeprefix("\ufeff")
+    if not text.startswith("---"):
+        return False
+    lines = text.splitlines()
+    if not lines or lines[0].rstrip() != "---":
+        return False
+    return not any(line.strip() == "---" for line in lines[1:])
+
+
 def _classify_note(
     vault: Path, entry: Mapping[str, Any], key: str, today: date,
 ) -> tuple[dict[str, Any] | None, str | None]:
@@ -284,6 +316,8 @@ def _classify_note(
         text = path.read_text(encoding="utf-8")
     except (OSError, UnicodeError, ValueError):
         return None, "unreadable"
+    if _has_unclosed_frontmatter(text):
+        return None, "unclosed frontmatter header"
     declared = declared_provenance_fields(text, full=True)
     if declared:
         if not declared.get("provenance_valid"):
@@ -811,10 +845,40 @@ def _title_collides(all_notes: Mapping[str, Mapping[str, Any]],
 
 
 def _selector_is_heading(body: str, selector: str) -> bool:
+    """Exact existing ATX heading line outside backtick/tilde code fences.
+
+    A CommonMark-ish fence opens with at least three backticks or tildes (up
+    to three leading spaces; a backtick info string may not contain a
+    backtick) and closes only with the same character repeated at least as
+    many times plus optional trailing spaces/tabs. An unclosed fence extends
+    to the end of the body, so headings after it never count; headings before
+    the fence still do.
+    """
     if _HEADING_LINE_RE.match(selector) is None:
         return False
     target = selector.strip()
-    return any(line.strip() == target for line in body.splitlines())
+    fence_char = ""
+    fence_len = 0
+    for line in body.splitlines():
+        if fence_char:
+            stripped = line.lstrip(" ")
+            closing = stripped.rstrip(" \t")
+            if (len(line) - len(stripped) <= 3
+                    and len(closing) >= fence_len
+                    and closing
+                    and set(closing) == {fence_char}):
+                fence_char = ""
+                fence_len = 0
+            continue
+        if line.strip() == target:
+            return True
+        opening = _FENCE_OPEN_RE.match(line)
+        if opening is not None:
+            marker, info = opening.group(1), opening.group(2)
+            if marker[0] == "`" and "`" in info:
+                continue
+            fence_char, fence_len = marker[0], len(marker)
+    return False
 
 
 def _evaluate_gate(
@@ -897,6 +961,8 @@ def _evaluate_gate(
             continue
         canonical_evidence: list[dict[str, str]] = []
         source_rels: list[str] = []
+        seen_evidence: set[tuple[str, str, str]] = set()
+        collapsed = 0
         failed: str | None = None
         for item_index, item in enumerate(evidence_raw):
             clean, error = _check_evidence_item(
@@ -924,6 +990,14 @@ def _evaluate_gate(
                     f"evidence[{item_index}].selector {selector!r} is not an "
                     f"exact Markdown heading line present in source {rel!r}")
                 break
+            # Identical evidence (same resolved source, normalized quote and
+            # selector when present) is one piece of evidence, never a second
+            # support for a minimum or an extra proof_count.
+            identity = (rel, quote, selector or "")
+            if identity in seen_evidence:
+                collapsed += 1
+                continue
+            seen_evidence.add(identity)
             cited: dict[str, str] = {"source": rel, "quote": quote}
             if selector is not None:
                 cited["selector"] = selector
@@ -935,16 +1009,21 @@ def _evaluate_gate(
             drop(failed)
             continue
         distinct_sources = len(set(source_rels))
+        collapsed_note = (
+            f"; {collapsed} identical evidence item(s) collapsed"
+            if collapsed else "")
         if basis == "observation" and len(canonical_evidence) < 2:
-            drop("basis 'observation' requires at least 2 evidence items")
+            drop("basis 'observation' requires at least 2 distinct evidence "
+                 f"items, got {len(canonical_evidence)}{collapsed_note}")
             continue
         if basis == "induced":
             if len(canonical_evidence) < 2:
-                drop("basis 'induced' requires at least 2 evidence items")
+                drop("basis 'induced' requires at least 2 distinct evidence "
+                     f"items, got {len(canonical_evidence)}{collapsed_note}")
                 continue
             if distinct_sources < 2:
                 drop("basis 'induced' requires at least 2 distinct resolved "
-                     f"source notes, got {distinct_sources}")
+                     f"source notes, got {distinct_sources}{collapsed_note}")
                 continue
         if basis == "deduced" and len(canonical_evidence) < 1:
             drop("basis 'deduced' requires at least 1 evidence item")
@@ -1095,10 +1174,26 @@ def undo_observation_transaction(
 ) -> Receipt:
     """Undo an observation creation transaction under the vault lock.
 
-    Delegates to the shared review journal: only unchanged created files under
+    Only an observation creation journal (version 2,
+    ``kind: observation-create``) is accepted; an ordinary review, curation or
+    handoff transaction is refused before any restoration. Within an
+    observation transaction only unchanged created files under
     ``observations/`` are removed; an edited or missing committed post-image
     raises :class:`ReviewError` without touching raw notes.
     """
     vault = Path(vault)
+    # Preflight before taking the lock so refusing an ordinary transaction
+    # creates no lock file or other change; re-check under the lock against a
+    # possible swap between the two reads.
+    if transaction_kind(vault, transaction_id) != "observation-create":
+        raise ReviewError(
+            f"transaction {transaction_id} is not an observation creation; "
+            "use Consolidation.undo or memory_review_undo for ordinary "
+            "review/curation/handoff transactions")
     with VaultLock(vault).hold():
+        if transaction_kind(vault, transaction_id) != "observation-create":
+            raise ReviewError(
+                f"transaction {transaction_id} is not an observation creation; "
+                "use Consolidation.undo or memory_review_undo for ordinary "
+                "review/curation/handoff transactions")
         return undo_receipt(vault, transaction_id)

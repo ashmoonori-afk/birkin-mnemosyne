@@ -1,4 +1,4 @@
-"""Before/post image journal for explicit consolidation and checked recovery."""
+"""Before/post image and exclusive-creation journal with checked recovery."""
 
 from __future__ import annotations
 
@@ -496,6 +496,33 @@ def _undo_creations(vault: Path, path: Path, raw: CreationManifest,
             f"recovery required: {_journal_ref(vault, path)}") from exc
     return Receipt(transaction_id, "undone",
                    path.relative_to(vault).as_posix())
+
+
+def transaction_kind(vault: Path, transaction_id: str) -> str:
+    """Read and validate a journal's kind without changing any file.
+
+    Returns ``"observation-create"`` for the version 2 creation journal and
+    ``"review"`` for ordinary version 1 review/curation/handoff journals.
+    Malformed, tampered or unknown transactions raise :class:`ReviewError`.
+    """
+    if not re.fullmatch(r"[a-f0-9]{32}", transaction_id):
+        raise ReviewError("invalid transaction id")
+    path = vault / ".mnemosyne-reviews" / f"{transaction_id}.json"
+    try:
+        raw = _decode_manifest(path.read_text(encoding="utf-8"))
+    except UnicodeError as exc:
+        raise ReviewError("malformed journal encoding") from exc
+    except OSError as exc:
+        raise ReviewError(
+            f"journal not found or unreadable for transaction {transaction_id}"
+        ) from exc
+    if raw.get("transaction_id") != transaction_id:
+        raise ReviewError("invalid journal identity")
+    if raw["version"] == 2 and raw["kind"] == "observation-create":
+        return "observation-create"
+    if raw["version"] == 1:
+        return "review"
+    raise ReviewError("invalid journal identity")
 
 
 def undo_receipt(vault: Path, transaction_id: str) -> Receipt:

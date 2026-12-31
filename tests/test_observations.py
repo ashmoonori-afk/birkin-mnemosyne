@@ -19,13 +19,16 @@ import pytest
 
 from birkin_mnemosyne import (
     OBSERVATION_ZONE,
+    Consolidation,
     EvidenceError,
+    VaultMemory,
     frontmatter,
     read_provenance,
     validate_provenance,
 )
 from birkin_mnemosyne import review_journal
 from birkin_mnemosyne.atomic import ExclusiveCopyError
+from birkin_mnemosyne.consolidation import Answer
 from birkin_mnemosyne.memory import compose_observation_note
 from birkin_mnemosyne.mnemosyne import DYNAMICS_FILE, INDEX_FILE, Mnemosyne
 from birkin_mnemosyne.observations import (
@@ -271,6 +274,64 @@ def test_catalog_superseded_and_inactive_metadata_variants_are_excluded(tmp_path
     assert "knowledge/explicit-stated.md" in sources
     for name in extras:
         assert f"knowledge/{name}.md" not in sources
+
+
+def test_unclosed_frontmatter_is_not_catalogued_or_accepted_as_evidence(tmp_path):
+    _write(tmp_path / "knowledge/unclosed.md", (
+        "---\n"
+        'title: "Unclosed owner fixture"\n'
+        "type: topic\n"
+        "superseded_by: a.md\n"
+        "\n"
+        "Pseudo-header body line stays in the file.\n"
+    ))
+    _write(tmp_path / "knowledge/unclosed-bom.md", (
+        "\ufeff---\n"
+        'title: "Unclosed BOM fixture"\n'
+        "\n"
+        "No closing line here either.\n"
+    ))
+    # Valid closed frontmatter and a note with no frontmatter are unaffected.
+    _write(tmp_path / "knowledge/plain-raw.md",
+           "Plain raw line without any frontmatter.\n")
+    _write(tmp_path / "knowledge/closed-raw.md", _note_text(
+        "Closed raw", "Closed raw evidence line."))
+    catalog = mechanical_observation_catalog(tmp_path, now=NOW)
+    sources = {note["source"] for note in catalog["notes"]}
+    assert "knowledge/unclosed.md" not in sources
+    assert "knowledge/unclosed-bom.md" not in sources
+    assert {"knowledge/plain-raw.md", "knowledge/closed-raw.md"} <= sources
+    plain = next(n for n in catalog["notes"]
+                 if n["source"] == "knowledge/plain-raw.md")
+    assert "Plain raw line without any frontmatter." in plain["body"]
+    prompt = build_observation_prompt(catalog)
+    assert "superseded_by: a.md" not in prompt
+    assert "SOURCE: knowledge/unclosed.md" not in prompt
+    assert "SOURCE: knowledge/unclosed-bom.md" not in prompt
+    # The owner's fixture: the pseudo-header line is not verifiable evidence.
+    for source, quote in (
+        ("knowledge/unclosed.md", "superseded_by: a.md"),
+        ("knowledge/unclosed.md", "title: \"Unclosed owner fixture\""),
+        ("unclosed-bom", "title: \"Unclosed BOM fixture\""),
+    ):
+        out = evaluate_observation_plan(
+            tmp_path, _plan(_deduced(title="Pseudo header quote",
+                                     source=source, quote=quote)), now=NOW)
+        assert out.accepted == [] and out.would_create == []
+        assert len(out.dropped) == 1
+        assert "unclosed frontmatter header" in out.dropped[0]["reason"]
+        assert "not an active raw stated note" in out.dropped[0]["reason"]
+    accepted_plain = evaluate_observation_plan(
+        tmp_path, _plan(_deduced(
+            title="Plain raw deduction", source="knowledge/plain-raw.md",
+            quote="Plain raw line without any frontmatter.")), now=NOW)
+    assert accepted_plain.accepted
+    accepted_closed = evaluate_observation_plan(
+        tmp_path, _plan(_deduced(
+            title="Closed raw deduction", source="knowledge/closed-raw.md",
+            quote="Closed raw evidence line.")), now=NOW)
+    assert accepted_closed.accepted
+    assert _observations_other_than_seed(tmp_path) == []
 
 
 def test_catalog_caps_are_deterministic_newest_first_and_bounded(tmp_path):
@@ -788,6 +849,80 @@ def test_gate_exact_quote_must_be_verbatim_single_line_body_text(tmp_path):
     assert other_heading.accepted
 
 
+def test_selector_counts_only_atx_headings_outside_fenced_code(tmp_path):
+    body = (
+        "# Real heading\n\n"
+        "Real outside text.\n\n"
+        "```markdown\n"
+        "# Example\n"
+        "Fenced inside text.\n"
+        "```\n\n"
+        "~~~text\n"
+        "# Tilde Example\n"
+        "Tilde inside text.\n"
+        "~~~\n\n"
+        "# After fences\n\n"
+        "After fences text.\n\n"
+        "````markdown\n"
+        "```\n"
+        "# Nested Example\n"
+        "```\n"
+        "````\n"
+    )
+    _write(tmp_path / "knowledge/fenced-note.md",
+           _note_text("Fenced note", body))
+    fenced = "knowledge/fenced-note.md"
+
+    def check(selector: str, quote: str):
+        return evaluate_observation_plan(
+            tmp_path, _plan(_op(
+                basis="deduced",
+                evidence=[_evidence(fenced, quote, selector=selector)])),
+            now=NOW)
+
+    for selector, quote in (
+        ("# Example", "# Example"),
+        ("# Example", "Fenced inside text."),
+        ("# Tilde Example", "Tilde inside text."),
+        ("# Nested Example", "# Nested Example"),
+    ):
+        out = check(selector, quote)
+        assert out.accepted == [], selector
+        assert len(out.dropped) == 1
+        assert "selector" in out.dropped[0]["reason"]
+        assert "Markdown heading line" in out.dropped[0]["reason"]
+    for selector, quote in (
+        ("# Real heading", "Real outside text."),
+        ("# After fences", "After fences text."),
+    ):
+        out = check(selector, quote)
+        assert out.accepted, (selector, out.dropped)
+        assert out.accepted[0]["evidence"][0]["selector"] == selector
+    # An unclosed fence extends to the end of the body: headings after it do
+    # not count, while a real heading before it still does.
+    unclosed_body = (
+        "# Before fence\n\n"
+        "Before fence text.\n\n"
+        "```python\n"
+        "# Inside unclosed fence\n"
+        "Inside unclosed text.\n"
+    )
+    _write(tmp_path / "knowledge/unclosed-fence.md",
+           _note_text("Unclosed fence", unclosed_body))
+    before = evaluate_observation_plan(
+        tmp_path, _plan(_op(
+            basis="deduced", evidence=[_evidence(
+                "knowledge/unclosed-fence.md", "Before fence text.",
+                selector="# Before fence")])), now=NOW)
+    assert before.accepted
+    after = evaluate_observation_plan(
+        tmp_path, _plan(_op(
+            basis="deduced", evidence=[_evidence(
+                "knowledge/unclosed-fence.md", "# Inside unclosed fence",
+                selector="# Inside unclosed fence")])), now=NOW)
+    assert after.accepted == [] and "selector" in after.dropped[0]["reason"]
+
+
 def test_gate_source_resolution_key_title_path_and_canonical_persistence(tmp_path):
     _seed(tmp_path)
     for source in ("alpha-note", "Alpha note", ALPHA,
@@ -878,7 +1013,7 @@ def test_gate_basis_minimums_distinct_sources_and_recomputed_proof_count(tmp_pat
         tmp_path, _plan(_op(basis="induced",
                             evidence=[_evidence(ALPHA)])), now=NOW)
     assert one_evidence.accepted == []
-    assert "at least 2 evidence items" in one_evidence.dropped[0]["reason"]
+    assert "at least 2 distinct evidence items" in one_evidence.dropped[0]["reason"]
     induced = evaluate_observation_plan(
         tmp_path, _plan(_op(basis="induced", evidence=[
             _evidence("alpha-note", QUOTE),
@@ -887,6 +1022,88 @@ def test_gate_basis_minimums_distinct_sources_and_recomputed_proof_count(tmp_pat
     assert induced.accepted
     assert induced.accepted[0]["proof_count"] == 2
     assert {e["source"] for e in induced.accepted[0]["evidence"]} == {ALPHA, BETA}
+
+
+def test_identical_evidence_is_deduplicated_before_proof_and_basis_minimums(tmp_path):
+    _seed(tmp_path)
+    one_letter = "A"
+    # The owner's fixture: the same one-letter quote twice in one source must
+    # not satisfy observation's two-item minimum or add a second proof.
+    duplicate_obs = evaluate_observation_plan(
+        tmp_path, _plan(_op(
+            title="Duplicate one letter observation", basis="observation",
+            evidence=[_evidence(ALPHA, one_letter),
+                      _evidence("alpha-note", one_letter)])), now=NOW)
+    assert duplicate_obs.accepted == [] and duplicate_obs.would_create == []
+    assert len(duplicate_obs.dropped) == 1
+    reason = duplicate_obs.dropped[0]["reason"]
+    assert "at least 2 distinct evidence items" in reason
+    assert "got 1" in reason and "identical evidence" in reason
+    # A deduced op with repeated identical items is accepted with one proof.
+    deduped = evaluate_observation_plan(
+        tmp_path, _plan(_deduced(
+            title="Deduced duplicate evidence",
+            evidence=[_evidence(ALPHA, one_letter),
+                      _evidence("alpha-note", "  A  "),
+                      _evidence(ALPHA, one_letter)])), now=NOW)
+    assert deduped.accepted and deduped.dropped == []
+    accepted = deduped.accepted[0]
+    assert accepted["proof_count"] == 1
+    assert len(accepted["evidence"]) == 1
+    assert accepted["evidence"][0]["source"] == ALPHA
+    assert accepted["evidence"][0]["quote"] == one_letter
+    applied = evaluate_observation_plan(
+        tmp_path, _plan(_deduced(
+            title="Deduced duplicate evidence",
+            evidence=[_evidence(ALPHA, one_letter),
+                      _evidence("alpha-note", "  A  "),
+                      _evidence(ALPHA, one_letter)])),
+        apply=True, generated_by="observations:dedupe", now=NOW)
+    assert applied.created and applied.created[0]["path"] == \
+        "observations/deduced-duplicate-evidence.md"
+    meta, _, text = _note_meta(
+        tmp_path / "observations/deduced-duplicate-evidence.md")
+    fields = read_provenance(meta)
+    assert fields["valid"] is True and fields["proof_count"] == 1
+    assert len(fields["evidence"]) == 1
+    assert fields["evidence"][0]["quote"] == one_letter
+    assert text.count("quote:") == 1
+    # Induced: duplicates from one source collapse; with one distinct item from
+    # another source the op has two distinct proofs and still passes.
+    induced_bad = evaluate_observation_plan(
+        tmp_path, _plan(_op(
+            title="Induced duplicate only", basis="induced",
+            evidence=[_evidence(ALPHA, one_letter),
+                      _evidence(ALPHA, one_letter)])), now=NOW)
+    assert induced_bad.accepted == []
+    assert "at least 2 distinct evidence items" in \
+        induced_bad.dropped[0]["reason"]
+    induced_good = evaluate_observation_plan(
+        tmp_path, _plan(_op(
+            title="Induced dedupe good", basis="induced",
+            evidence=[_evidence(ALPHA, one_letter),
+                      _evidence(ALPHA, one_letter),
+                      _evidence(BETA, one_letter)])), now=NOW)
+    assert induced_good.accepted and induced_good.dropped == []
+    assert induced_good.accepted[0]["proof_count"] == 2
+    stored = induced_good.accepted[0]["evidence"]
+    assert [e["source"] for e in stored] == [ALPHA, BETA]
+    assert len({(e["source"], e["quote"], e.get("selector"))
+                for e in stored}) == 2
+    # Selector is part of the identity when present: same quote, same source
+    # and same selector collapses; a different selector stays a separate item.
+    selected = evaluate_observation_plan(
+        tmp_path, _plan(_op(
+            title="Selector distinct evidence", basis="deduced",
+            evidence=[
+                _evidence(ALPHA, QUOTE, selector="## Decision"),
+                _evidence(ALPHA, QUOTE, selector="## Decision"),
+                _evidence(ALPHA, QUOTE, selector="# Alpha"),
+            ])), now=NOW)
+    assert selected.accepted
+    assert selected.accepted[0]["proof_count"] == 2
+    assert [e.get("selector") for e in selected.accepted[0]["evidence"]] == [
+        "## Decision", "# Alpha"]
 
 
 def test_gate_caps_titles_bodies_dedup_collisions_and_evidence_cap(tmp_path):
@@ -1181,6 +1398,78 @@ def test_undo_removes_only_unchanged_created_files_and_refuses_repeat(tmp_path):
         undo_observation_transaction(tmp_path, tx)
     with pytest.raises(ReviewError, match="invalid transaction id"):
         undo_observation_transaction(tmp_path, "not-hex")
+
+
+def test_observation_undo_refuses_ordinary_review_transaction_and_leaves_it_intact(
+    tmp_path,
+):
+    memory = VaultMemory({"vault_path": str(tmp_path)})
+    survivor = memory.write_note(
+        "Review survivor", "review every release before publication")
+    retired = memory.write_note(
+        "Review retired", "review every release before publication")
+    assert survivor.is_file() and retired.is_file()
+    service = Consolidation(tmp_path)
+    question, = service.questions()
+    receipt = service.apply(question, Answer(question.id, "keep-first"))
+    assert receipt.state == "committed"
+    archived = tmp_path / "_archive" / question.second.path
+    assert archived.is_file() and (tmp_path / question.first.path).is_file()
+    lock_file = tmp_path / ".mnemosyne-mcp.lock"
+    if lock_file.exists():
+        lock_file.unlink()
+    before = _tree(tmp_path)
+    survivor_bytes = (tmp_path / question.first.path).read_bytes()
+    archived_bytes = archived.read_bytes()
+    with pytest.raises(ReviewError, match="not an observation creation"):
+        undo_observation_transaction(tmp_path, receipt.transaction_id)
+    # The refusal happened before any restoration: raw post-curation state and
+    # the ordinary journal are byte-identical, and the preflight did not even
+    # create a lock file.
+    assert _tree(tmp_path) == before
+    assert not lock_file.exists()
+    assert (tmp_path / question.first.path).read_bytes() == survivor_bytes
+    assert archived.read_bytes() == archived_bytes
+    assert not (tmp_path / question.second.path).exists()
+    # The ordinary review undo still restores the exact original paths/bytes.
+    restored = service.undo(receipt.transaction_id)
+    assert restored.state == "undone"
+    assert (tmp_path / question.second.path).is_file()
+    assert (tmp_path / question.second.path).read_bytes() == archived_bytes
+    assert (tmp_path / question.first.path).read_bytes() == survivor_bytes
+    assert not archived.exists()
+
+
+def test_observation_undo_refuses_tampered_or_missing_journal_kind(tmp_path):
+    _seed(tmp_path)
+    applied = evaluate_observation_plan(
+        tmp_path, _plan(_deduced(title="Kind tamper observation")),
+        apply=True, now=NOW)
+    tx = applied.transaction_id or ""
+    created = tmp_path / "observations/kind-tamper-observation.md"
+    journal = tmp_path / ".mnemosyne-reviews" / f"{tx}.json"
+    original = json.loads(journal.read_text("utf-8"))
+    variants = []
+    missing_kind = dict(original)
+    missing_kind.pop("kind")
+    variants.append(missing_kind)
+    wrong_kind = dict(original, kind="review")
+    variants.append(wrong_kind)
+    old_version = dict(original)
+    old_version["version"] = 1
+    variants.append(old_version)
+    for manifest in variants:
+        journal.write_text(json.dumps(manifest), encoding="utf-8")
+        before = _tree(tmp_path)
+        with pytest.raises(ReviewError, match="malformed journal"):
+            undo_observation_transaction(tmp_path, tx)
+        assert _tree(tmp_path) == before
+        assert created.is_file()
+    journal.write_text(json.dumps(original), encoding="utf-8")
+    assert undo_observation_transaction(tmp_path, tx).state == "undone"
+    assert not created.exists()
+    with pytest.raises(ReviewError, match="not found or unreadable"):
+        undo_observation_transaction(tmp_path, "f" * 32)
 
 
 def test_undo_refuses_any_post_edited_created_file_without_partial_removal(tmp_path):

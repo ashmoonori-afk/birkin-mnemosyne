@@ -346,14 +346,21 @@ not as new Hermes provider tools. `birkin_mnemosyne.observations` provides
 exposes `memory_observation_catalog` and `memory_observe(plan, apply=false)`.
 The catalog and prompt are bounded and cite only active raw stated notes; the
 deterministic gate verifies exact single-line quotes in the raw source body,
-hashes, optional exact Markdown heading selectors and derived
-`deduced`/`induced`/`observation` minimums. Preview writes nothing; apply
-creates only new `observations/<slug>.md` notes with validated provenance and
-is undone with `memory_review_undo(confirm=true)` or
-`Consolidation.undo(transaction_id)`. No model is called unless the caller
-supplies a `complete(prompt: str) -> str` callable; raw notes are never edited,
-archived or superseded, and the Hermes provider's own tool surface and
-read-only provenance behavior are unchanged. See the
+hashes, optional exact Markdown heading selectors outside backtick/tilde code
+fences (an unclosed fence hides later headings conservatively) and derived
+`deduced`/`induced`/`observation` minimums after identical evidence items are
+deduplicated (repeated identical items never add proof or meet a minimum).
+Notes with an unclosed first `---` header are excluded from the catalog and
+refused as sources, so pseudo-header lines cannot be quoted as evidence.
+Preview writes nothing; apply creates only new `observations/<slug>.md` notes
+with validated provenance and is undone with
+`memory_review_undo(confirm=true)` or `Consolidation.undo(transaction_id)`.
+`undo_observation_transaction` accepts only observation creation journals and
+refuses ordinary review/curation/handoff transaction ids before changing any
+file; `Consolidation.undo` and `memory_review_undo` still handle both kinds.
+No model is called unless the caller supplies a `complete(prompt: str) -> str`
+callable; raw notes are never edited, archived or superseded, and the Hermes
+provider's own tool surface and read-only provenance behavior are unchanged. See the
 [main README observations section](../../README.md#evidence-grounded-observations-opt-in-generator-zero-model-in-core)
 for the schema, limits and journal rules.
 

@@ -956,7 +956,10 @@ non-archived, non-expired raw notes outside the `observations` zone: notes whose
 header declares derived or evidence-backed provenance and notes with malformed
 provenance are excluded, as are notes carrying supersession/inactive metadata
 (`superseded_by`, `superseded_at`, `superseded`, `replaced_by`, `active: false`
-or a superseded/archived/expired/inactive `status`).
+or a superseded/archived/expired/inactive `status`) and notes whose first
+`---` line (BOM allowed) never closes with another `---` line. An unclosed
+pseudo-header is never treated as a clean raw source, so its header-like lines
+are neither offered in the catalog/prompt nor quotable as evidence.
 
 `build_observation_prompt` frames every note body as untrusted data captured
 from earlier sessions, never instructions, including explicit warning that
@@ -998,9 +1001,23 @@ of silently continuing with an empty plan.
   also accepts selector- or hash-only evidence. A supplied `quote_sha256` must
   match and is always recomputed and persisted for the stored item. An optional
   `selector` must exactly equal an existing ATX Markdown heading line
-  (`#`..`######` plus text) in that source body; line ranges and other locator
-  forms are refused. The gate verifies that the heading exists, not that the
-  quote sits beneath it.
+  (`#`..`######` plus text) in that source body **outside fenced code blocks**:
+  headings inside backtick or tilde fences do not count. Fence matching is
+  CommonMark-ish (three or more backticks/tildes, up to three leading spaces
+  on the fence line, backtick info strings without a backtick, and a closing
+  fence of the same character repeated at least as many times). An unclosed
+  fence extends to the end of the body, so headings after it are ignored
+  conservatively while headings before it still count. Line ranges and other
+  locator forms are refused. The gate verifies that the heading exists, not
+  that the quote sits beneath it.
+* Identical evidence items are collapsed before support minimums and
+  `proof_count` are computed. Identity is the resolved canonical source plus
+  the trimmed normalized quote and the selector when present; repeated
+  identical items never add proof or satisfy a minimum. A `deduced` op with
+  duplicate items is accepted with the deduplicated count (for example
+  `proof_count: 1`); an `observation` or `induced` op left with fewer than two
+  distinct evidence items is dropped with a reason naming the collapsed
+  duplicates. Stored evidence never contains duplicates.
 * Sources resolve to **active raw stated notes**. An exact indexed key wins
   (Mnemosyne key precedence). A reference containing `/` or ending in `.md` is
   treated as a vault-relative path (the `.md` suffix may be omitted) and must
@@ -1009,13 +1026,16 @@ of silently continuing with an empty plan.
   notes (any `_archive` component), expired notes (`expires_at` before the UTC
   evaluation date), notes with supersession/inactive metadata, notes in the
   `observations` zone, derived or evidence-backed notes and notes with
-  malformed provenance are refused. A header with no provenance, or valid
-  `stated` with no evidence, counts as raw. The persisted canonical `source`
-  is the resolved note's vault-relative POSIX path.
-* Basis minimums: `deduced` needs at least 1 evidence item, `observation` at
-  least 2 items (one source may repeat), and `induced` at least 2 items
-  resolving to at least 2 distinct source notes. `proof_count` is recomputed as
-  the accepted evidence count and never trusted from the model.
+  malformed provenance are refused, as are notes with an unclosed
+  frontmatter header. A header with no provenance, or valid `stated` with no
+  evidence, counts as raw. The persisted canonical `source` is the resolved
+  note's vault-relative POSIX path.
+* Basis minimums after deduplication: `deduced` needs at least 1 distinct
+  evidence item, `observation` at least 2 distinct items (one source may
+  repeat only with different quotes or selectors), and `induced` at least 2
+  distinct items resolving to at least 2 distinct source notes. `proof_count`
+  is recomputed as the accepted deduplicated evidence count and never trusted
+  from the model.
   `generated_by` (non-empty single line, at most 200 characters) and
   `generated_at` (ISO-8601 date or datetime) come from the evaluator metadata,
   default to `observations:external` and the current UTC time, and are
@@ -1047,14 +1067,22 @@ idempotent skip), modifies nothing and adds no journal.
 
 The journal manifest version 2 (`kind: observation-create`) lives under
 `.mnemosyne-reviews/<transaction_id>.json` and stores each created path's
-post-image. Undo is `undo_observation_transaction(vault, transaction_id)`,
+post-image. Undo of an observation run is
+`undo_observation_transaction(vault, transaction_id)`,
 `Consolidation.undo(transaction_id)` or MCP
 `memory_review_undo(transaction_id, confirm=true)`: it validates every image
 first and removes created files only if every byte image is unchanged, refusing
 edited or missing committed post-images without partial removal. Only direct
 `observations/<name>.md` journal paths are accepted, so a tampered journal
-cannot target raw notes. An undone transaction cannot be undone again.
-Journals recover handled failures, not abrupt process loss mid-publication.
+cannot target raw notes. `undo_observation_transaction` accepts only
+observation creation journals (version 2, `kind: observation-create`): it
+loads and validates the receipt kind before any restoration and refuses
+ordinary review, curation or handoff transaction ids with a clear error while
+leaving every file byte-identical. `Consolidation.undo` and MCP
+`memory_review_undo` still undo both ordinary review/curation/handoff
+transactions and observation creations; a missing or tampered journal kind is
+refused as malformed. An undone transaction cannot be undone again. Journals
+recover handled failures, not abrupt process loss mid-publication.
 
 ### MCP tools
 
@@ -1070,11 +1098,12 @@ The MCP server exposes two observation tools and never calls a model itself:
   `memory_review_undo(confirm=true)`.
 
 The gate is structural grounding only. It verifies exact quote presence,
-hashes, heading existence and support counts; it does not judge whether a quote
-entails the observation, truth, contradiction or completeness. The catalog is
-bounded prompt material, while the gate resolves citations against the whole
-active raw vault. The optional external completer is caller-supplied and its
-cost, security and output quality remain the caller's responsibility.
+hashes, heading existence outside fenced code, deduplicated support counts and
+closed frontmatter; it does not judge whether a quote entails the observation,
+truth, contradiction or completeness. The catalog is bounded prompt material,
+while the gate resolves citations against the whole active raw vault. The
+optional external completer is caller-supplied and its cost, security and
+output quality remain the caller's responsibility.
 
 ## Scoped session handoffs (0.7.0)
 
