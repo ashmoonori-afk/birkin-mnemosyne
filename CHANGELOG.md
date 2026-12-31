@@ -4,6 +4,9 @@
 
 ### Added
 
+- Hermes ranked prefetch can skip snippets already returned from the same
+  note revision with `MNEMOSYNE_PREFETCH_SKIP_REPEATS=1`. A query that finds
+  a different passage in that note still returns it.
 - Optional deterministic token budgets for ranked recall. MCP `memory_search`,
   Hermes `birkin_memory_search` and CLI `mnemosyne search --max-tokens` accept
   an integer budget from 1 to 200000 and report `budget` metadata only when one
