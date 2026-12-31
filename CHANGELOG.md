@@ -42,6 +42,9 @@
   `legacy_markers`, `ok` and `issues` (`broken_target`, `target_archived`,
   `cycle`, `duplicate_key`, `malformed_reference`). Full `as_of`/
   `valid_from`/`valid_until` queries remain P1b.
+- Hermes ranked prefetch can skip snippets already returned from the same
+  note revision with `MNEMOSYNE_PREFETCH_SKIP_REPEATS=1`. A query that finds
+  a different passage in that note still returns it.
 - Optional deterministic token budgets for ranked recall. MCP `memory_search`,
   Hermes `birkin_memory_search` and CLI `mnemosyne search --max-tokens` accept
   an integer budget from 1 to 200000 and report `budget` metadata only when one
@@ -123,6 +126,9 @@ migration remain library-only through `SqliteStore`.
   characters or line breaks, so an injected CR/LF can never break the header.
   The gate drops the op with a clear reason and apply reports the error with
   both notes byte-identical.
+- One damaged note header no longer stops every search of the vault. A number
+  with more digits than Python reads, or lists nested more than 32 deep, stay
+  text; a header indented past the recursion limit gives no metadata.
 
 ### Unchanged
 
