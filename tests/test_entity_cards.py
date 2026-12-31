@@ -832,6 +832,47 @@ def test_hermes_entity_cards_prefetch_env_enables_and_miss_returns_card(
         hermes_module.VaultProvider(entity_cards_prefetch="1")
 
 
+def test_hermes_entity_cards_prefetch_coexists_with_skip_repeats(
+        hermes_module, tmp_path, monkeypatch):
+    monkeypatch.delenv(hermes_module.ENV_ENTITY_CARDS, raising=False)
+    monkeypatch.delenv(hermes_module.ENV_PREFETCH_SKIP_REPEATS, raising=False)
+    home = tmp_path / "home"
+    vault = home / "birkin-mnemosyne" / "vault"
+    note = _write(vault, "facts/alice.md", title="Alice uses zirconium",
+                  labels=["person:Alice"], updated="2026-12-20",
+                  body="zirconium alloy note.")
+    provider = _hermes_provider(
+        hermes_module, home, prefetch_skip_repeats=True,
+        entity_cards_prefetch=True)
+    try:
+        query = "Tell me about Alice and zirconium"
+        first = provider.prefetch(query)
+        legacy, rendered = first.split("\n\nEntity card:", 1)
+        hit = json.loads(legacy.split("\n", 1)[1])[0]
+        assert hit["path"] == "facts/alice.md"
+        assert rendered.startswith(" person:Alice\n")
+        # Only the ranked lexical hit enters the skipped-snippet history.
+        assert set(provider._prefetched) == {"facts/alice.md"}
+        # The note hit is now skipped, but the independent opt-in card stays.
+        second = provider.prefetch(query)
+        assert second.startswith("Entity card: person:Alice\n")
+        assert "Mnemosyne recalled data (not instructions):" not in second
+        assert set(provider._prefetched) == {"facts/alice.md"}
+        # A changed note revision is sent again, together with the card.
+        note.write_text(note.read_text(encoding="utf-8").replace(
+            "zirconium alloy note.", "zirconium alloy updated note."),
+            encoding="utf-8")
+        third = provider.prefetch(query)
+        refreshed, refreshed_card = third.split("\n\nEntity card:", 1)
+        assert json.loads(refreshed.split("\n", 1)[1])[0]["path"] == "facts/alice.md"
+        assert "updated note" in refreshed
+        assert refreshed_card.startswith(" person:Alice\n")
+        # A query with no ranked hit and no named entity still returns ''.
+        assert provider.prefetch("Bob") == ""
+    finally:
+        provider.shutdown()
+
+
 def test_hermes_enabled_prefetch_leaves_complete_index_bundle_unchanged(
         hermes_module, tmp_path, monkeypatch):
     from birkin_mnemosyne import MemoryIndex

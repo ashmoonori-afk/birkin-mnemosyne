@@ -750,6 +750,10 @@ AND 필터이며 `null`이나 `[]`는 필터를 켜지 않습니다. 설치·활
 [Hermes 회상 예산 안내](https://github.com/ashmoonori-afk/birkin-mnemosyne/blob/main/integrations/hermes/README.md#optional-recall-budget)를
 보세요.
 
+`MNEMOSYNE_PREFETCH_SKIP_REPEATS=1`을 설정하면 순위 기반 prefetch가 이번 대화에서
+이미 보낸 구절을 건너뜁니다. 같은 노트의 다른 구절은 계속 검색 결과에 포함될 수 있습니다.
+노트 내용이 바뀌면 해당 노트의 기록이, 대화를 압축하면 전체 기록이 초기화됩니다.
+
 ### 컨텍스트 비용(측정된 fixture)
 
 등록된 프로젝트 노트 하나와 기존 범위 handoff가 있는 전체 시작 JSON fixture에서
@@ -852,6 +856,10 @@ AND 필터이며 `null`이나 `[]`는 필터를 켜지 않습니다. 설치·활
   `VaultProvider(entity_cards_prefetch=True)` 또는
   `MNEMOSYNE_ENTITY_CARDS=1`로 켜며, 순위 기반 기존 prefetch에 태스크와 일치한
   카드만 덧붙입니다. 완전한 handoff와 INDEX 번들은 바이트 단위로 변하지 않습니다.
+  이 카드 주입은 `prefetch_skip_repeats`와 독립적입니다. skip-repeats는 순위
+  기반 어휘 노트 적중만 거르므로, 모든 어휘 적중이 이미 보낸 것으로 건너뛰어져도
+  선택적인 태스크 일치 카드는 계속 제공될 수 있고 카드는 그 건너뛴 구절 기록에
+  저장되지 않습니다.
 
 카드는 설정된 볼트에 이미 있는 제목·발췌문·provenance만 노출합니다. 모델, 네트워크,
 텔레메트리, 외부 서비스는 쓰지 않으며 발췌문과 노트 메타데이터는 저장된 데이터일 뿐

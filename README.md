@@ -788,6 +788,10 @@ can opt in with `prefetch_max_tokens` or `MNEMOSYNE_PREFETCH_MAX_TOKENS`.
 Complete INDEX and handoff prefetch bundles are never budgeted; see the
 [Hermes recall budget details](https://github.com/ashmoonori-afk/birkin-mnemosyne/blob/main/integrations/hermes/README.md#optional-recall-budget).
 
+Set `MNEMOSYNE_PREFETCH_SKIP_REPEATS=1` to skip snippets that ranked prefetch
+already returned from the same note revision in this conversation. A different
+passage in the same note remains eligible. Compression clears that history.
+
 ### Context cost (measured fixture)
 
 On a representative synthetic fixture — a full startup JSON with one
@@ -905,7 +909,11 @@ the notes remain the source of truth and are never embedded wholesale.
   opt-in legacy-prefetch injection is off by default and enabled with
   `VaultProvider(entity_cards_prefetch=True)` or `MNEMOSYNE_ENTITY_CARDS=1`.
   It appends only task-matched cards to ranked legacy prefetch; complete
-  handoff and INDEX bundles remain byte-for-byte unchanged.
+  handoff and INDEX bundles remain byte-for-byte unchanged. This card
+  injection is independent of `prefetch_skip_repeats`: skip-repeats filters
+  only ranked lexical note hits, so an opt-in task-matched card remains
+  eligible even when every lexical hit was skipped as already sent, and cards
+  are not recorded in that skipped-snippet history.
 
 Cards expose only titles, excerpts and provenance already present in the
 configured vault. No model, network, telemetry or external service is used.

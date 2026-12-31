@@ -37,10 +37,17 @@
   `--json`), Hermes `birkin_memory_entity_cards`, and opt-in Hermes legacy
   prefetch injection via `VaultProvider(entity_cards_prefetch=True)` or
   `MNEMOSYNE_ENTITY_CARDS=1` (off by default; complete handoff and INDEX
-  bundles unchanged). No new storage, index format, model, network call or
-  file writes. The docs record the maintainer's external cost measurement
+  bundles unchanged). This opt-in card injection is independent of
+  `prefetch_skip_repeats`: only ranked lexical hits are filtered and recorded,
+  so a task-matched card remains eligible even when every ranked hit was
+  skipped as already sent, and cards are not stored in that history. No new
+  storage, index format, model, network call or file writes. The docs record
+  the maintainer's external cost measurement
   (about 80 ms at 1,000 notes and 0.8 s at 10,000 notes versus about 1 ms for
   a search); an mtime-keyed cache is a documented follow-up, not implemented.
+- Hermes ranked prefetch can skip snippets already returned from the same
+  note revision with `MNEMOSYNE_PREFETCH_SKIP_REPEATS=1`. A query that finds
+  a different passage in that note still returns it.
 - Optional deterministic token budgets for ranked recall. MCP `memory_search`,
   Hermes `birkin_memory_search` and CLI `mnemosyne search --max-tokens` accept
   an integer budget from 1 to 200000 and report `budget` metadata only when one
@@ -108,6 +115,12 @@ This vertical slice exposes only the CLI/store surface. MCP, the Hermes
 provider, the vault CLI commands, INDEX, handoffs and semantic retrieval
 remain vault-only and are not wired to SQLite yet; SQLite writes beyond
 migration remain library-only through `SqliteStore`.
+
+### Fixed
+
+- One damaged note header no longer stops every search of the vault. A number
+  with more digits than Python reads, or lists nested more than 32 deep, stay
+  text; a header indented past the recursion limit gives no metadata.
 
 ### Unchanged
 

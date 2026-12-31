@@ -173,6 +173,12 @@ leaves the legacy payload unchanged. Complete handoff and enabled-INDEX bundles
 are returned before this path and remain byte-for-byte unchanged. Cards expose
 only content already in the configured vault: no model, network, telemetry or
 external service is involved, and excerpts are data, not instructions.
+Card injection is independent of `prefetch_skip_repeats`: skip-repeats filters
+only ranked lexical note hits, while task-matched cards remain eligible when
+`entity_cards_prefetch` is enabled, even if every ranked hit was skipped as
+already sent. With both options enabled, a repeated query can therefore return
+only the card (or an empty string if the task names no entity). Entity cards
+are not recorded in the skipped-snippet history.
 
 **Cost (maintainer's external measurement, not re-measured here).** Each card
 call scans active note files without a cache: about **80 ms at 1,000 notes**
@@ -343,6 +349,28 @@ Hermes' native `MEMORY.md` and `USER.md` remain separate. This provider does not
 mirror those files, rewrite their configuration, or automatically save entire
 conversations. Model-directed writes are accepted only in a primary agent
 context, not subagents, cron, or flush contexts.
+
+### Skip repeated snippets in ranked prefetch
+
+This option is off by default. Set `MNEMOSYNE_PREFETCH_SKIP_REPEATS=1` or use
+`VaultProvider(prefetch_skip_repeats=True)`. The constructor keyword wins.
+At construction the environment accepts only `1`, `0`, `true` or `false`
+(case insensitive). Other values raise `ValueError`.
+
+Ranked lexical prefetch tracks the exact snippets it has returned for each
+note path. Two queries that select the same snippet share one history entry.
+A query that selects a different passage can still return it. Changing any
+part of the file resets the history for that path.
+
+Only snippets included in the returned payload count. Hits omitted by the
+token budget stay eligible. Lower-ranked notes do not replace skipped hits,
+so a turn can carry fewer hits or an empty string when nothing is new.
+Compression, a session switch, session end or initialization clears the
+history. Leave the option off if the host drops old messages without calling
+`on_pre_compress`, since an earlier snippet may no longer be in context.
+Complete INDEX and handoff bundles and `birkin_memory_search` are unchanged.
+Skip-repeats applies only to ranked lexical note hits; opt-in entity-card
+injection is independent and is not recorded in this history.
 
 ## Labels
 
