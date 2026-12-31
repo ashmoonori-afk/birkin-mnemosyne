@@ -557,6 +557,54 @@ def _entry_expired(entry: dict[str, Any], today: date) -> bool:
         return False
 
 
+def _entry_matches_date_bounds(
+        entry: dict[str, Any], *,
+        created_after: date | None, created_before: date | None,
+        updated_after: date | None, updated_before: date | None) -> bool:
+    """True when every requested inclusive date bound holds for one entry.
+
+    Missing or malformed metadata never satisfies a requested bound. With
+    no bound at all every entry passes without parsing its dates, so the
+    default search does no extra work and cannot change its ranking."""
+    if (created_after is None and created_before is None
+            and updated_after is None and updated_before is None):
+        return True
+    created = note_utc_date(entry.get("created"))
+    updated = note_utc_date(entry.get("updated"))
+    if (created_after is not None
+            and (created is None or created < created_after)):
+        return False
+    if (created_before is not None
+            and (created is None or created > created_before)):
+        return False
+    if (updated_after is not None
+            and (updated is None or updated < updated_after)):
+        return False
+    if (updated_before is not None
+            and (updated is None or updated > updated_before)):
+        return False
+    return True
+
+
+def _entry_in_scope(entry: dict[str, Any], *, zone: str | None,
+                    include_archive: bool, expiry_today: date) -> bool:
+    """Same visibility scope as :meth:`Mnemosyne.search` for one entry:
+    expiry, archive scope/``include_archive`` and the optional zone filter."""
+    if _entry_expired(entry, expiry_today):
+        return False
+    if zone is None:
+        return not archived_zone(entry["zone"]) or include_archive
+    try:
+        normalized = normalize_zone(zone, allow_archive=True)
+    except ValueError:
+        normalized = None
+    if normalized == ARCHIVE_ZONE:
+        return archived_zone(entry["zone"])
+    if normalized is None:
+        return entry["zone"] == zone
+    return entry["zone"] in {zone, normalized}
+
+
 # -- engine -------------------------------------------------------------------
 
 _live_instances: weakref.WeakSet[Mnemosyne] = weakref.WeakSet()
@@ -1079,21 +1127,51 @@ class Mnemosyne:
                 self._sem = semantic.SemanticIndex(self.vault)
         return self._sem or None
 
-    def _semantic_ranking(self, query: str,
-                          wanted: frozenset[str] | None = None
-                          ) -> list[tuple[str, float]]:
+    def _semantic_ranking(
+            self, query: str, wanted: frozenset[str] | None = None, *,
+            created_after: date | None = None,
+            created_before: date | None = None,
+            updated_after: date | None = None,
+            updated_before: date | None = None,
+            zone: str | None = None,
+            include_archive: bool = False,
+    ) -> list[tuple[str, float]]:
+        """Top ``FUSE_DEPTH`` semantic candidates that satisfy the same
+        eligibility/visibility rules as the lexical arm, applied BEFORE the
+        semantic cut: labels, inclusive date bounds, archive/expiry scope and
+        the optional zone filter. The vector cache is retained in full and
+        the engine ranks every indexed note so a hidden or filtered-out note
+        can never consume one of the ``FUSE_DEPTH`` semantic slots."""
         sem = self._semantic_index()
         if sem is None:
             return []
         try:
             entries = self.entries()
             sem.sync(entries)
-            ranked: list[tuple[str, float]] = sem.search(
-                query, len(entries) if wanted else FUSE_DEPTH)
-            if wanted:
-                ranked = [(s, score) for s, score in ranked
-                          if _label_ok(entries[s].get("labels"), wanted)][:FUSE_DEPTH]
-            return ranked
+            expiry_today = date.today()
+            date_filters = (
+                created_after is not None or created_before is not None
+                or updated_after is not None or updated_before is not None)
+
+            def allowed(s: str) -> bool:
+                entry = entries.get(s)
+                if entry is None:
+                    return False
+                if wanted and not _label_ok(entry.get("labels"), wanted):
+                    return False
+                if date_filters and not _entry_matches_date_bounds(
+                        entry, created_after=created_after,
+                        created_before=created_before,
+                        updated_after=updated_after,
+                        updated_before=updated_before):
+                    return False
+                return _entry_in_scope(
+                    entry, zone=zone, include_archive=include_archive,
+                    expiry_today=expiry_today)
+
+            ranked: list[tuple[str, float]] = sem.search(query, len(entries))
+            return [(s, score) for s, score in ranked
+                    if allowed(s)][:FUSE_DEPTH]
         except (ImportError, OSError, RuntimeError, ValueError) as exc:
             # model download/load or encoding failed: keep serving BM25
             log.warning("semantic search disabled for this session: %s", exc)
@@ -1165,7 +1243,12 @@ class Mnemosyne:
         bound. A non-string or malformed bound raises ``ValueError`` before
         any index refresh or lookup, and no bound leaves scores and ordering
         exactly as before. Bounds alone do not activate the temporal arm and
-        never change how eligible notes are scored or tied.
+        never change how eligible notes are scored or tied. Labels, date
+        bounds and visibility (archive scope/``include_archive``, expiry and
+        the zone filter) are applied to lexical, semantic and temporal
+        candidates BEFORE each leg's candidate cut, including the semantic
+        engine's top ``FUSE_DEPTH`` slice, so hidden notes can never consume a
+        slot and hide a visible result.
 
         ``temporal=True`` opts into a deterministic temporal retrieval arm,
         fused as another RRF leg (``TEMPORAL_WEIGHT``) beside the lexical and
@@ -1187,7 +1270,10 @@ class Mnemosyne:
         ``temporal_date`` (ISO date or None) and ``temporal_window``
         ({``start``, ``end``}); when inactive those fields are absent. An
         invalid ``temporal`` (not a ``bool``) or ``time_anchor`` raises
-        ``ValueError`` before any refresh. This is phrase recognition, not
+        ``ValueError`` before any refresh. A recognised phrase whose calendar
+        arithmetic leaves ``0001-01-01..9999-12-31`` for the anchor raises
+        ``ValueError`` before any refresh/lookup (never an ``OverflowError``,
+        wrapped date or silent drop). This is phrase recognition, not
         natural-language understanding: no unlisted wording invents a window.
         """
         # A malformed label request is rejected before refresh or any other
@@ -1205,23 +1291,37 @@ class Mnemosyne:
             or updated_after_date is not None or updated_before_date is not None)
         wanted = (frozenset(normalize_labels(labels))
                   if labels is not None else None)
-        with self._lock:
-            if (self._notes is None or self._scanned_at is None
-                    or _clock() - self._scanned_at >= SCAN_TTL):
-                self.refresh()
         now = now or datetime.now(timezone.utc)
+        # A window whose calendar arithmetic leaves dates 0001-01-01..9999-12-31
+        # raises ValueError here, before any refresh or lookup side effect.
         window: TemporalWindow | None = (
             detect_temporal_window(query, anchor_date(anchor_given, now))
             if temporal else None)
         temporal_active = window is not None
+        with self._lock:
+            if (self._notes is None or self._scanned_at is None
+                    or _clock() - self._scanned_at >= SCAN_TTL):
+                self.refresh()
         terms = tokenize(query)
         added = expansion_weights(expansions, terms) if expansions else {}
         sem_ranked = []
         if query.strip():
-            # Retain the full vector cache, then filter before the fusion cut.
-            sem_ranked = (self._semantic_ranking(query, wanted)
-                          if wanted
-                          else self._semantic_ranking(query))
+            # Retain the full vector cache, then apply labels, date bounds and
+            # the archive/expiry/zone visibility scope before the semantic cut.
+            semantic = self._semantic_ranking
+            if getattr(semantic, "__func__", None) is Mnemosyne._semantic_ranking:
+                sem_ranked = semantic(
+                    query, wanted,
+                    created_after=created_after_date,
+                    created_before=created_before_date,
+                    updated_after=updated_after_date,
+                    updated_before=updated_before_date,
+                    zone=zone, include_archive=include_archive)
+            else:
+                # A test or host may replace this private seam with a legacy
+                # one-argument callable; its returned ranking is still cut and
+                # filtered by the current snapshot below.
+                sem_ranked = semantic(query)
         with self._lock:
             notes = self._notes or {}
             if not notes or not (terms or sem_ranked or temporal_active):
@@ -1232,25 +1332,16 @@ class Mnemosyne:
                 every requested date bound must hold (missing/malformed dates
                 never match a requested bound). With no filter every note
                 stays eligible, so scoring and ordering never change."""
-                e = notes[s]
-                if wanted and not _label_ok(e.get("labels"), wanted):
+                entry = notes[s]
+                if wanted and not _label_ok(entry.get("labels"), wanted):
                     return False
-                if date_filters:
-                    created = note_utc_date(e.get("created"))
-                    updated = note_utc_date(e.get("updated"))
-                    if (created_after_date is not None
-                            and (created is None or created < created_after_date)):
-                        return False
-                    if (created_before_date is not None
-                            and (created is None or created > created_before_date)):
-                        return False
-                    if (updated_after_date is not None
-                            and (updated is None or updated < updated_after_date)):
-                        return False
-                    if (updated_before_date is not None
-                            and (updated is None or updated > updated_before_date)):
-                        return False
-                return True
+                if not date_filters:
+                    return True
+                return _entry_matches_date_bounds(
+                    entry, created_after=created_after_date,
+                    created_before=created_before_date,
+                    updated_after=updated_after_date,
+                    updated_before=updated_before_date)
             doclens = {s: e.get("doclen", 0) for s, e in notes.items()}
             literal = bm25_scores(terms, self._postings, doclens,
                                   self._avgdl, len(notes))
@@ -1264,31 +1355,22 @@ class Mnemosyne:
                 return (1 + W_DYN * eff / STRENGTH_CAP
                         + W_ZONE * pri.get(notes[s]["zone"], 0.0))
 
-            # inbox is stored as ""; a hand-made mixed-case folder keeps its
-            # literal name, so match the normalised name or the name as given
-            # (a filter never raises). The archive root scopes the search to
-            # every archived descendant.
-            want_zones = {zone}
-            archive_scope = False
-            if zone is not None:
-                try:
-                    nz = normalize_zone(zone, allow_archive=True)
-                except ValueError:
-                    nz = None
-                if nz == ARCHIVE_ZONE:
-                    archive_scope = True
-                elif nz is not None:
-                    want_zones.add(nz)
-
             def visible(s: str) -> bool:
-                e = notes[s]
-                if _entry_expired(e, expiry_today):
-                    return False
-                if archive_scope:
-                    return archived_zone(e["zone"])
-                if zone is not None:
-                    return e["zone"] in want_zones
-                return not archived_zone(e["zone"]) or include_archive
+                return _entry_in_scope(
+                    notes[s], zone=zone, include_archive=include_archive,
+                    expiry_today=expiry_today)
+
+            def searchable(s: str) -> bool:
+                """Visible AND eligible: applied before every candidate cut so
+                archived, expired, out-of-zone or filtered notes can never
+                consume a lexical, semantic or temporal candidate slot."""
+                return visible(s) and eligible(s)
+
+            # The semantic ranking was cut after applying these filters to its
+            # own snapshot; guard the current snapshot too (and keep legacy
+            # one-argument test seams in line with the same rules).
+            sem_ranked = [(s, v) for s, v in sem_ranked
+                          if s in notes and searchable(s)]
 
             # Temporal leg: active, visible and eligible notes with created or
             # updated UTC date inside the detected inclusive window. Each
@@ -1300,7 +1382,7 @@ class Mnemosyne:
                 assert window is not None
                 in_window: list[tuple[str, date]] = []
                 for s, e in notes.items():
-                    if not (visible(s) and eligible(s)):
+                    if not searchable(s):
                         continue
                     dates = [
                         d for d in (note_utc_date(e.get("created")),
@@ -1330,7 +1412,8 @@ class Mnemosyne:
                 # boost applied after fusion would reorder them at will. The
                 # leg is cut AFTER label eligibility, so a label-restricted
                 # search can reach a note the unfiltered top-k cut drops.
-                top = sorted(((s, v) for s, v in lexical.items() if eligible(s)),
+                top = sorted(((s, v) for s, v in lexical.items()
+                              if searchable(s)),
                              key=lambda kv: kv[1], reverse=True)[:FUSE_DEPTH]
                 # equal scores fall back to the newer note, as in the core
                 bm_list = sorted(((s, v * boost(s)) for s, v in top),
@@ -1361,7 +1444,7 @@ class Mnemosyne:
             full: list[str] = []
             if added:
                 full = self._covering(query, terms, sorted(
-                    ((s, v) for s, v in literal.items() if eligible(s)),
+                    ((s, v) for s, v in literal.items() if searchable(s)),
                     key=lambda kv: kv[1], reverse=True)[:FUSE_DEPTH])
                 base = dict(literal)
                 for s, v in bm25_scores(list(added), self._postings, doclens,
@@ -1379,10 +1462,10 @@ class Mnemosyne:
             # Only a note this search can return is moved to the front: a full
             # match in another zone, archived or expired must not take a
             # candidate slot from a note the core would have returned.
-            pinned = frozenset(s for s in full if visible(s) and eligible(s))
+            pinned = frozenset(s for s in full if searchable(s))
             unranked = len(bm_order) + 1
             # fused ties (a note first in one leg only) go to BM25's pick
-            pool = {s: v for s, v in base.items() if eligible(s)}
+            pool = {s: v for s, v in base.items() if searchable(s)}
             cands = sorted(pool.items(), key=lambda kv: (
                 kv[0] not in pinned, -kv[1],
                 bm_order.get(kv[0], unranked)))[:CAND]

@@ -23,7 +23,8 @@ from .label_values import LabelError, normalize_labels
 from .memory import _is_expired, _snippet
 from .mnemosyne import ARCHIVE_ZONE, Mnemosyne, expansion_weights, normalize_zone, slug, tokenize
 from .temporal import (
-    parse_date_filter, parse_time_anchor, validate_temporal_flag,
+    TemporalWindowError, parse_date_filter, parse_time_anchor,
+    validate_temporal_flag,
 )
 from .token_budget import (
     MAX_RECALL_TOKENS,
@@ -217,13 +218,19 @@ def _search(dex: Mnemosyne, args: argparse.Namespace,
     if expansions:
         terms += list(expansion_weights(expansions, terms))
     results: list[dict[str, Any]] = []
-    for hit in dex.search(args.query, limit=limit, zone=zone, labels=args.labels,
+    try:
+        hits = dex.search(args.query, limit=limit, zone=zone, labels=args.labels,
                           expansions=expansions or None, temporal=temporal,
                           time_anchor=args.time_anchor,
                           created_after=args.created_after,
                           created_before=args.created_before,
                           updated_after=args.updated_after,
-                          updated_before=args.updated_before):
+                          updated_before=args.updated_before)
+    except TemporalWindowError as exc:
+        # e.g. an extreme --anchor whose temporal phrase window leaves the
+        # supported calendar range.
+        parser.error(str(exc))
+    for hit in hits:
         text = ""
         try:
             _, body, text = _read(dex, hit)

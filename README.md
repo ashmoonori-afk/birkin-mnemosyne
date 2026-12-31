@@ -280,7 +280,13 @@ forward them. Each is a strict `YYYY-MM-DD` string and an inclusive bound on
 the UTC calendar date of the note's `created` / `updated` frontmatter: a plain
 date keeps its day, a timestamp is normalised to UTC first, and a naive
 timestamp counts as UTC. Bounds are ANDed with each other and with labels,
-zone, archive and expiry, and applied before any candidate cut. A note whose
+zone, archive and expiry, and applied before any candidate cut — including
+the semantic engine's top-100 cut, so older high-scoring notes above the one
+recent match cannot hide it. The same visibility and eligibility rules
+(labels, date bounds, archive scope/`include_archive`, expiry and zone) filter
+lexical, semantic and temporal candidates before each leg's cut: archived,
+expired or out-of-zone notes never consume candidate slots and hide a visible
+result. A note whose
 relevant field is missing or malformed never matches a requested bound. A
 non-string, malformed or non-existent date raises `ValueError` in the core
 before any index refresh or lookup; MCP, Hermes and the CLI reject it as a
@@ -319,6 +325,15 @@ converted to UTC and naive ones count as UTC. The anchor only drives temporal
 phrase parsing; `now` remains the ranking clock. With `temporal=True` but no
 recognised phrase there is no temporal arm, and scores, order and payload are
 identical to the default search.
+
+A recognised phrase whose calendar arithmetic would leave
+`0001-01-01..9999-12-31` raises `ValueError` — for example
+`time_anchor="0001-01-01"` with `yesterday` or `last week`, or
+`time_anchor="9999-12-01"` with `this month`. MCP maps this to a tool error,
+Hermes to an invalid-argument error and the CLI exits 2 before searching; it is
+never wrapped to a wrong date or silently dropped. Normal windows on
+representable boundary days (for example `today` at either date extreme) still
+work.
 
 When a window is detected, active and visible notes (honouring labels, zone,
 archive scope/`include_archive`, expiry and any date filters) whose `created`

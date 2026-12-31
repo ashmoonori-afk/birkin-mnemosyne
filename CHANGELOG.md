@@ -32,6 +32,22 @@
   queries hit, temporal arm 132 hits on 17/17, all in-window) — mechanism
   evidence only, not a real-vault quality or vendor claim. README, README.ko
   and Hermes README document the options and limits.
+- Hardened the temporal arm and date filters after review.
+  Visibility/eligibility (labels, date bounds, archive scope/`include_archive`,
+  expiry, zone) now filters lexical, semantic and temporal candidates BEFORE
+  every candidate cut, so archived, expired or out-of-zone high-scoring notes
+  cannot consume candidate slots and hide the one active result (for example
+  one active note dated `today` plus 35 archived notes containing `today`
+  returns the active note). Date bounds, labels, zone and visibility also
+  reach `_semantic_ranking` and are applied before its top-`FUSE_DEPTH` cut,
+  so 150 older semantically high notes no longer hide the one recent match
+  with `updated_after` (all four `created_*`/`updated_*` bounds apply). A
+  recognised temporal phrase whose calendar arithmetic would leave
+  `0001-01-01..9999-12-31` for an extreme `time_anchor` (for example
+  `0001-01-01` with `yesterday`/`last week`, or `9999-12-01` with
+  `this month`) now raises a clear `ValueError` before refresh/lookup instead
+  of `OverflowError`, mapped to MCP `ToolError`, Hermes `InvalidArgument` and
+  CLI exit 2; normal windows on representable boundary days still work.
 - Optional deterministic token budgets for ranked recall. MCP `memory_search`,
   Hermes `birkin_memory_search` and CLI `mnemosyne search --max-tokens` accept
   an integer budget from 1 to 200000 and report `budget` metadata only when one

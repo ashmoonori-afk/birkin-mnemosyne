@@ -24,7 +24,9 @@ or an out-of-range N is ignored, never invented. With no recognised
 expression there is no window and the temporal arm stays inactive. Composite
 idioms outside the list are not understood: ``l'altro ieri`` / ``altro ieri``
 ("the day before yesterday") is deliberately ignored instead of being mapped
-to ``yesterday``.
+to ``yesterday``. A recognised expression whose calendar arithmetic would
+leave the supported ``0001-01-01..9999-12-31`` range raises ``ValueError``
+with a clear message; it is never wrapped or mapped to a wrong date.
 """
 
 from __future__ import annotations
@@ -60,6 +62,10 @@ class TemporalWindow:
     def as_dict(self) -> dict[str, str]:
         """JSON-safe explanation: inclusive ISO dates."""
         return {"start": self.start.isoformat(), "end": self.end.isoformat()}
+
+
+class TemporalWindowError(ValueError):
+    """A recognised phrase's inclusive window leaves the supported date range."""
 
 
 def _strict_date(raw: str) -> date | None:
@@ -132,8 +138,14 @@ def parse_time_anchor(value: Any) -> date | None:
     if value is None:
         return None
     if isinstance(value, datetime):
-        dt = value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
-        return dt.astimezone(timezone.utc).date()
+        try:
+            dt = value if value.tzinfo is not None else value.replace(
+                tzinfo=timezone.utc)
+            return dt.astimezone(timezone.utc).date()
+        except OverflowError as exc:
+            raise ValueError(
+                "time_anchor datetime is outside the supported calendar range"
+            ) from exc
     if isinstance(value, date):
         return value
     if isinstance(value, str):
@@ -274,7 +286,13 @@ def detect_temporal_window(query: str, anchor: date) -> TemporalWindow | None:
                 # Italian "l'altro ieri"/"altro ieri" is the day BEFORE
                 # yesterday: do not map its embedded "ieri" to yesterday.
                 continue
-            window = _window_for(kind, match, anchor)
+            try:
+                window = _window_for(kind, match, anchor)
+            except OverflowError as exc:
+                raise TemporalWindowError(
+                    f"temporal window for {match.group(0)!r} anchored at "
+                    f"{anchor.isoformat()} is outside the supported calendar "
+                    f"range {date.min.isoformat()}..{date.max.isoformat()}") from exc
             if window is None:
                 continue
             candidates.append(
@@ -291,6 +309,7 @@ __all__ = [
     "MIN_LAST_DAYS",
     "TIME_ANCHOR_PATTERN",
     "TemporalWindow",
+    "TemporalWindowError",
     "anchor_date",
     "detect_temporal_window",
     "note_utc_date",

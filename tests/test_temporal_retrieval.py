@@ -1007,3 +1007,358 @@ def test_cli_invalid_temporal_and_filter_flags_exit_two(tmp_path, extra):
     assert result.returncode == 2
     assert result.stderr
     assert digests(vault) == before
+
+
+# -- review regressions: cuts happen after eligibility and visibility --------
+
+
+def test_temporal_only_active_note_is_not_hidden_by_archived_lexical_candidates(
+        tmp_path):
+    # The maintainer's fixture: one active note dated today (with no query
+    # word in its title or body) and 35 archived notes that do contain the
+    # word "today". The archived lexical candidates must not take the CAND
+    # cut and hide the active note the temporal leg found.
+    write_note(tmp_path, "active-note", "binary active note only",
+               created="2026-10-11", updated="2026-10-11", title="Active note")
+    for i in range(35):
+        write_note(tmp_path, f"archived-{i:02d}", "today today today",
+                   created="2026-01-01", updated="2026-01-01", zone="_archive")
+    dex = mnemosyne.Mnemosyne(tmp_path)
+
+    assert dex.search("today", now=NOW, time_anchor=ANCHOR) == []
+    assert dex.search("today", now=NOW, time_anchor=ANCHOR,
+                      temporal=False) == []
+    hits = dex.search("today", now=NOW, temporal=True, time_anchor=ANCHOR)
+    assert slugs(hits) == ["active-note"]
+    assert hits[0]["temporal_rank"] == 1
+    assert hits[0]["temporal_date"] == "2026-10-11"
+    assert hits[0]["temporal_window"] == TODAY.as_dict()
+    # The same default temporal request with selected options still finds it.
+    assert slugs(dex.search("today", now=NOW, temporal=True,
+                            time_anchor=ANCHOR, labels=["project:any"])) == []
+    write_note(tmp_path, "active-labelled", "binary labelled note",
+               created="2026-10-11", updated="2026-10-11",
+               labels=["project:alpha"], title="Active labelled")
+    dex.refresh()
+    selected = dex.search("today", now=NOW, temporal=True, time_anchor=ANCHOR,
+                          labels=["project:alpha"], zone="inbox")
+    assert slugs(selected) == ["active-labelled"]
+    assert selected[0]["temporal_rank"] == 1
+
+
+@pytest.mark.parametrize("hidden, search_kwargs", [
+    ("archive", {}),
+    ("expired", {}),
+    ("zone", {"zone": "work"}),
+])
+def test_hidden_notes_do_not_consume_lexical_candidate_slots(
+        tmp_path, hidden, search_kwargs):
+    write_note(tmp_path, "target", "today active target", created="2026-10-11",
+               updated="2026-10-11", zone="work",
+               title="Active target")
+    for i in range(40):
+        kwargs: dict[str, str] = {}
+        if hidden == "archive":
+            kwargs["zone"] = "_archive"
+        elif hidden == "expired":
+            kwargs["expires_at"] = "2000-01-01"
+        else:
+            kwargs["zone"] = "other"
+        write_note(tmp_path, f"hidden-{i:02d}", "today today today",
+                   created="2026-01-01", updated="2026-01-01", **kwargs)
+    dex = mnemosyne.Mnemosyne(tmp_path)
+    # The 40 hidden high-term-frequency notes would fill all CAND=32 slots
+    # before visibility is checked. Filtering first restores the visible note.
+    assert slugs(dex.search("today", now=NOW, limit=10, **search_kwargs)) == [
+        "target"]
+    temporal_hits = dex.search(
+        "today", now=NOW, limit=10, temporal=True, time_anchor=ANCHOR,
+        **search_kwargs)
+    assert slugs(temporal_hits) == ["target"]
+    assert temporal_hits[0]["temporal_rank"] == 1
+
+
+# -- review regressions: semantic ranking filters before its top cut ---------
+
+
+class _SliceSemantic:
+    """Deterministic seam that faithfully slices to limit like the real
+    semantic engine. It ranks old-000..old-149 above recent-match."""
+
+    def __init__(self) -> None:
+        self.synced: dict[str, dict[str, object]] = {}
+        self.requested_limits: list[int] = []
+
+    def sync(self, entries: dict[str, dict[str, object]]) -> None:
+        self.synced = dict(entries)
+
+    def search(self, query: str, limit: int) -> list[tuple[str, float]]:
+        self.requested_limits.append(limit)
+        ordered = sorted(self.synced)
+        ranked = [(s, float(len(ordered) - i)) for i, s in enumerate(ordered)]
+        return ranked[:limit]
+
+
+def test_semantic_ranking_applies_date_bounds_before_its_top_cut(tmp_path):
+    for i in range(150):
+        write_note(tmp_path, f"old-{i:03d}", "opaque old body",
+                   created="2025-01-01", updated="2025-01-01")
+    write_note(tmp_path, "recent-match", "opaque recent body",
+               created="2026-10-09", updated="2026-10-09")
+    dex = mnemosyne.Mnemosyne(tmp_path, semantic=False)
+    fake = _SliceSemantic()
+    dex._semantic_index = lambda: fake
+
+    unfiltered = dex.search("semanticonly", now=NOW, limit=5)
+    assert len(unfiltered) == 5
+    assert all(hit["slug"].startswith("old-") for hit in unfiltered)
+    assert "recent-match" not in slugs(unfiltered)
+    total = len(dex.entries())
+    assert total == 151
+    # The semantic engine had to rank all candidates so filtering can happen
+    # before the 100-slot semantic cut, not after it.
+    assert fake.requested_limits[-1] == total
+
+    recent_filters = (
+        {"updated_after": "2026-10-01"},
+        {"created_after": "2026-10-01"},
+        {"updated_after": "2026-10-01", "updated_before": "2026-10-09"},
+        {"created_after": "2026-10-01", "created_before": "2026-10-09"},
+    )
+    for kwargs in recent_filters:
+        hits = dex.search("semanticonly", now=NOW, limit=5, **kwargs)
+        assert slugs(hits) == ["recent-match"], kwargs
+        assert fake.requested_limits[-1] == total
+
+    old_filters = (
+        {"updated_before": "2025-12-31"},
+        {"created_before": "2025-12-31"},
+        {"updated_after": "2025-01-01", "updated_before": "2025-01-01"},
+        {"created_after": "2025-01-01", "created_before": "2025-01-01"},
+    )
+    for kwargs in old_filters:
+        hits = dex.search("semanticonly", now=NOW, limit=5, **kwargs)
+        assert len(hits) == 5 and all(hit["slug"].startswith("old-")
+                                      for hit in hits), kwargs
+        assert "recent-match" not in slugs(hits)
+
+
+@pytest.mark.parametrize("hidden, search_kwargs", [
+    ("archive", {}),
+    ("expired", {}),
+    ("zone", {"zone": "work"}),
+    ("label", {"labels": ["project:recent"]}),
+])
+def test_semantic_ranking_applies_visibility_zone_and_labels_before_its_top_cut(
+        tmp_path, hidden, search_kwargs):
+    for i in range(150):
+        kwargs: dict[str, object] = {}
+        if hidden == "archive":
+            kwargs["zone"] = "_archive"
+        elif hidden == "expired":
+            kwargs["expires_at"] = "2000-01-01"
+        elif hidden == "zone":
+            kwargs["zone"] = "other"
+        elif hidden == "label":
+            kwargs["labels"] = ["project:old"]
+        write_note(tmp_path, f"old-{i:03d}", "opaque old body",
+                   created="2025-01-01", updated="2025-01-01", **kwargs)
+    target_kwargs: dict[str, object] = {}
+    if hidden == "zone":
+        target_kwargs["zone"] = "work"
+    elif hidden == "label":
+        target_kwargs["labels"] = ["project:recent"]
+    write_note(tmp_path, "recent-match", "opaque recent body",
+               created="2026-10-09", updated="2026-10-09", **target_kwargs)
+    dex = mnemosyne.Mnemosyne(tmp_path, semantic=False)
+    fake = _SliceSemantic()
+    dex._semantic_index = lambda: fake
+    if hidden in {"archive", "expired"}:
+        # These notes are hidden in the default scope, so filtering them
+        # before the semantic cut leaves the recent target in the top list.
+        assert slugs(dex.search("semanticonly", now=NOW, limit=5)) == [
+            "recent-match"]
+    elif hidden in {"zone", "label"}:
+        # These old notes are visible in an unfiltered search and, without
+        # the explicit filter, fill the semantic top-100 list before the
+        # recent target. The filter must be applied before that cut.
+        unfiltered = dex.search("semanticonly", now=NOW, limit=5)
+        assert "recent-match" not in slugs(unfiltered)
+    hits = dex.search("semanticonly", now=NOW, limit=5, **search_kwargs)
+    assert slugs(hits) == ["recent-match"], hidden
+    assert fake.requested_limits[-1] == len(dex.entries()) == 151
+
+
+def test_actual_semantic_engine_filters_dates_before_its_top_cut(
+        tmp_path, monkeypatch):
+    np = pytest.importorskip("numpy")
+    from birkin_mnemosyne import semantic
+
+    class Encoder:
+        def encode(self, texts):
+            out = np.full((len(texts), semantic.DIM), -0.01, dtype=np.float32)
+            for i, text in enumerate(texts):
+                lowered = text.lower()
+                if "needle" in lowered:
+                    out[i, 0] = 1.0
+                if "recenttoken" in lowered:
+                    out[i, 1] = 1.0
+            return out
+
+    monkeypatch.setattr(semantic, "available", lambda: True)
+    monkeypatch.setattr(semantic.SemanticIndex, "_encoder", lambda self: Encoder())
+    for i in range(150):
+        write_note(tmp_path, f"old-{i:03d}", "needle old document",
+                   created="2025-01-01", updated="2025-01-01")
+    write_note(tmp_path, "recent-match", "recenttoken recent document",
+               created="2026-10-09", updated="2026-10-09")
+    dex = mnemosyne.Mnemosyne(tmp_path, semantic=True)
+    unfiltered = dex.search("needle", now=NOW, limit=10)
+    assert "recent-match" not in slugs(unfiltered)
+    hits = dex.search("needle", now=NOW, limit=10,
+                      updated_after="2026-10-01")
+    assert slugs(hits) == ["recent-match"]
+    assert "temporal_rank" not in hits[0]
+
+
+# -- review regressions: extreme anchor windows -------------------------------
+
+
+@pytest.mark.parametrize("anchor, query", [
+    (date.min, "yesterday"),
+    (date.min, "ieri"),
+    (date.min, "last week"),
+    (date.min, "settimana scorsa"),
+    (date.min, "last 2 days"),
+    (date.min, "ultimi 2 giorni"),
+    (date.min, "last month"),
+    (date.min, "mese scorso"),
+    (date(9999, 12, 1), "this month"),
+    (date(9999, 12, 1), "questo mese"),
+    (date.max, "this month"),
+    (date.max, "this week"),
+    (date.max, "questa settimana"),
+    (date(9999, 12, 31), "this month"),
+])
+def test_temporal_window_overflow_raises_clear_value_error(anchor, query):
+    with pytest.raises(ValueError, match="outside the supported calendar range"):
+        detect_temporal_window(query, anchor)
+
+
+@pytest.mark.parametrize("anchor, query, expected", [
+    (date.min, "today", TemporalWindow(date.min, date.min)),
+    (date.min, "this week", TemporalWindow(date(1, 1, 1), date(1, 1, 7))),
+    (date.min, "this month", TemporalWindow(date(1, 1, 1), date(1, 1, 31))),
+    (date.min, "last 1 days", TemporalWindow(date.min, date.min)),
+    (date.min, "2026-10-11", TemporalWindow(date(2026, 10, 11), date(2026, 10, 11))),
+    (date.max, "today", TemporalWindow(date.max, date.max)),
+    (date.max, "yesterday", TemporalWindow(date(9999, 12, 30), date(9999, 12, 30))),
+    (date(9999, 12, 1), "last month",
+     TemporalWindow(date(9999, 11, 1), date(9999, 11, 30))),
+    (date(9999, 12, 31), "last month",
+     TemporalWindow(date(9999, 11, 1), date(9999, 11, 30))),
+    (date.max, "last 1 days", TemporalWindow(date.max, date.max)),
+    (date(9999, 12, 30), "last 2 days",
+     TemporalWindow(date(9999, 12, 29), date(9999, 12, 30))),
+    (date(9999, 12, 31), "last 2 days",
+     TemporalWindow(date(9999, 12, 30), date(9999, 12, 31))),
+    (date(9999, 12, 1), "last 365 days",
+     TemporalWindow(date(9998, 12, 2), date(9999, 12, 1))),
+])
+def test_normal_boundary_dates_still_produce_their_windows(anchor, query, expected):
+    assert detect_temporal_window(query, anchor) == expected
+
+
+def test_extreme_anchor_window_overflow_in_core_search_happens_before_refresh(
+        tmp_path, monkeypatch):
+    write_note(tmp_path, "note", "binary body", created="2026-01-01",
+               updated="2026-01-01")
+    refreshed: list[bool] = []
+    original_refresh = mnemosyne.Mnemosyne.refresh
+
+    def recording_refresh(self):
+        refreshed.append(True)
+        original_refresh(self)
+
+    monkeypatch.setattr(mnemosyne.Mnemosyne, "refresh", recording_refresh)
+    dex = mnemosyne.Mnemosyne(tmp_path)
+    for query, anchor in (("yesterday", "0001-01-01"),
+                          ("last week", "0001-01-01"),
+                          ("this month", "9999-12-01")):
+        with pytest.raises(ValueError, match="outside the supported calendar range"):
+            dex.search(query, now=NOW, temporal=True, time_anchor=anchor)
+        assert refreshed == [], (query, anchor)
+    # Without temporal=True the same valid anchor is only validated, never
+    # used to parse words, so ordinary lexical search still works.
+    assert slugs(dex.search("binary", now=NOW, temporal=False,
+                            time_anchor="0001-01-01")) == ["note"]
+    assert refreshed == [True]
+
+
+def test_core_search_finds_notes_dated_at_extreme_representable_days(tmp_path):
+    write_note(tmp_path, "min-day", "binary minimum", created="0001-01-01",
+               updated="0001-01-01")
+    write_note(tmp_path, "max-day", "binary maximum", created="9999-12-31",
+               updated="9999-12-31")
+    dex = mnemosyne.Mnemosyne(tmp_path)
+    minimum = dex.search("today", now=NOW, temporal=True,
+                         time_anchor="0001-01-01")
+    assert slugs(minimum) == ["min-day"]
+    assert minimum[0]["temporal_date"] == "0001-01-01"
+    assert minimum[0]["temporal_window"] == {
+        "start": "0001-01-01", "end": "0001-01-01"}
+    maximum = dex.search("today", now=NOW, temporal=True,
+                         time_anchor="9999-12-31")
+    assert slugs(maximum) == ["max-day"]
+    assert maximum[0]["temporal_date"] == "9999-12-31"
+
+
+def test_mcp_search_temporal_window_overflow_is_a_tool_error(tmp_path):
+    vault = tmp_path / "vault"
+    write_note(vault, "note", "binary body", created="2026-01-01",
+               updated="2026-01-01")
+    for query, anchor in (("yesterday", "0001-01-01"),
+                          ("last week", "0001-01-01"),
+                          ("this month", "9999-12-01")):
+        result = mcp_call(vault, {"query": query, "temporal": True,
+                                  "time_anchor": anchor})
+        assert result.is_error
+        text = " ".join(content.text for content in result.content
+                        if hasattr(content, "text"))
+        assert "outside the supported calendar range" in text, (query, anchor)
+    assert slugs(mcp_ok(vault, {"query": "binary"})["results"]) == ["note"]
+
+
+def test_hermes_search_temporal_window_overflow_is_an_invalid_argument(
+        tmp_path, hermes_provider):
+    vault = hermes_vault(tmp_path)
+    write_note(vault, "hermes-note", "binary hermes body", created="2026-01-01",
+               updated="2026-01-01", zone="knowledge", title="Hermes note")
+    for query, anchor in (("yesterday", "0001-01-01"),
+                          ("last week", "0001-01-01"),
+                          ("this month", "9999-12-01")):
+        result = hermes_call(hermes_provider, query=query, temporal=True,
+                             time_anchor=anchor)
+        assert result["success"] is False
+        assert str(result["error"]).startswith("temporal_window:")
+        assert "outside the supported calendar range" in result["error"]
+    assert hermes_call(hermes_provider, query="binary hermes")["results"]
+
+
+@pytest.mark.parametrize("query, anchor", [
+    ("yesterday", "0001-01-01"),
+    ("last week", "0001-01-01"),
+    ("this month", "9999-12-01"),
+])
+def test_cli_temporal_window_overflow_exits_two(tmp_path, query, anchor):
+    vault = tmp_path / "vault"
+    write_note(vault, "note", "binary body", created="2026-01-01",
+               updated="2026-01-01")
+    memory = VaultMemory({"vault_path": str(vault)})
+    memory.dex.flush()
+    before = digests(vault)
+    result = run_cli("search", query, "--temporal", "--anchor", anchor,
+                     "--vault", str(vault), cwd=tmp_path)
+    assert result.returncode == 2
+    assert b"outside the supported calendar range" in result.stderr
+    assert digests(vault) == before

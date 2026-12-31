@@ -32,6 +32,7 @@ from birkin_mnemosyne.note_lifecycle import (
 )
 from birkin_mnemosyne.startup import StartupReader
 from birkin_mnemosyne.temporal import (
+    TemporalWindowError,
     parse_date_filter,
     parse_time_anchor,
     validate_temporal_flag,
@@ -536,12 +537,18 @@ class VaultProvider:
             case bool():
                 raise InvalidArgument("limit", "must be an integer from 1 to 20")
             case int() as count if 1 <= count <= 20:
-                results = self._recall(
-                    memory, query, limit=count, labels=labels,
-                    expansions=expansions or None, temporal=temporal,
-                    time_anchor=time_anchor, created_after=created_after,
-                    created_before=created_before, updated_after=updated_after,
-                    updated_before=updated_before)
+                try:
+                    results = self._recall(
+                        memory, query, limit=count, labels=labels,
+                        expansions=expansions or None, temporal=temporal,
+                        time_anchor=time_anchor, created_after=created_after,
+                        created_before=created_before,
+                        updated_after=updated_after,
+                        updated_before=updated_before)
+                except TemporalWindowError as exc:
+                    # e.g. an extreme time_anchor whose recognised temporal
+                    # phrase window leaves 0001-01-01..9999-12-31.
+                    raise InvalidArgument("temporal_window", str(exc)) from exc
             case _:
                 raise InvalidArgument("limit", "must be an integer from 1 to 20")
         if max_tokens is not None:

@@ -42,7 +42,8 @@ from .note_lifecycle import forget_note, require_one_note, restore_note
 from .review_journal import ReviewError
 from .startup import StartupError, StartupReader
 from .temporal import (
-    DATE_FILTER_PATTERN, TIME_ANCHOR_PATTERN, parse_time_anchor,
+    DATE_FILTER_PATTERN, TIME_ANCHOR_PATTERN, TemporalWindowError,
+    parse_time_anchor,
     validate_filters, validate_temporal_flag,
 )
 from .token_budget import (
@@ -372,7 +373,12 @@ def create_server(vault: Path, *, evidence_required: bool = False,
         language understanding; without a recognised phrase there is no
         temporal arm and ranking is unchanged. When a window is detected,
         hits add `temporal_rank`, `temporal_date` and `temporal_window`;
-        when off/absent there are no extra hit fields.
+        when off/absent there are no extra hit fields. Labels, date bounds and
+        visibility (archive scope, expiry, zone) are applied before every
+        lexical, semantic and temporal candidate cut, including the semantic
+        engine's top-100 cut. A recognised phrase whose calendar window would
+        leave `0001-01-01..9999-12-31` for the supplied `time_anchor` is a
+        `ToolError` (the core `ValueError`) before any refresh or search.
 
         Returns ranked hits with a snippet around the matched terms. Searching
         does not count as using a note; memory_get_note does."""
@@ -393,15 +399,22 @@ def create_server(vault: Path, *, evidence_required: bool = False,
         terms = tokenize(query)
         terms += list(expansion_weights(expansions, terms))
         results = []
-        for h in dex.search(query, limit=limit, zone=_zone_name(zone),
-                            include_archive=include_archive,
-                            expansions=expansions or None,
-                            labels=wanted, temporal=temporal,
-                            time_anchor=time_anchor,
-                            created_after=created_after,
-                            created_before=created_before,
-                            updated_after=updated_after,
-                            updated_before=updated_before):
+        try:
+            hits = dex.search(
+                query, limit=limit, zone=_zone_name(zone),
+                include_archive=include_archive,
+                expansions=expansions or None,
+                labels=wanted, temporal=temporal,
+                time_anchor=time_anchor,
+                created_after=created_after,
+                created_before=created_before,
+                updated_after=updated_after,
+                updated_before=updated_before)
+        except TemporalWindowError as exc:
+            # e.g. a recognised temporal phrase whose window arithmetic falls
+            # outside 0001-01-01..9999-12-31 for an extreme time_anchor.
+            raise ToolError(str(exc)) from exc
+        for h in hits:
             text = ""
             try:
                 _, body, text = _read(h)

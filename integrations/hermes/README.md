@@ -314,8 +314,11 @@ natural-language understanding is involved.
 
 - `created_after`, `created_before`, `updated_after`, `updated_before` are
   inclusive `YYYY-MM-DD` bounds on the UTC calendar date of the note's
-  `created` / `updated` metadata. They are ANDed with labels, zone, archive and
-  expiry and applied before ranking cuts. Missing or malformed note dates never
+  `created` / `updated` metadata. Labels, date bounds and visibility (archive
+  scope/`include_archive`, expiry, zone) are ANDed and applied before every
+  lexical, semantic and temporal candidate cut, including the semantic
+  engine's top-100 cut, so hidden notes cannot consume slots and hide a
+  visible result. Missing or malformed note dates never
   match a requested bound. Malformed/non-string bounds return
   `success: false` with a field-named error before any lookup and never broaden
   recall.
@@ -333,7 +336,12 @@ natural-language understanding is involved.
   to UTC, naive ones count as UTC, and the anchor does not replace the normal
   ranking clock. With `temporal=false`, or `temporal=true` without a recognised
   phrase, the temporal leg never votes and scores, order and payload are
-  unchanged (no extra hit fields).
+  unchanged (no extra hit fields). A recognised phrase whose calendar
+  arithmetic would leave `0001-01-01..9999-12-31` (for example
+  `time_anchor="0001-01-01"` with `yesterday` or `last week`, or
+  `time_anchor="9999-12-01"` with `this month`) returns `success: false` with a
+  `temporal_window` invalid-argument error before searching; it is never an
+  `OverflowError`, a wrapped date or a silent drop.
 - A detected window includes active, visible notes whose `created` or `updated`
   UTC date falls inside it, ranked by newest in-window date with ties by key,
   capped like other legs. It is fused by reciprocal rank fusion
