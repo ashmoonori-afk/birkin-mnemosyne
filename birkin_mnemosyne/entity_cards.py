@@ -18,7 +18,10 @@ An active note whose ``type`` is ``person`` or ``project`` is also an entity
 note, with id ``<type>:<title>``. An entity note and a label entity with the
 same id are merged; no entity is counted twice. Its outgoing and incoming
 ``[[wikilinks]]`` enrich the card, and its frontmatter ``aliases``/``alias``
-values are extra task-matching names.
+values are extra task-matching names. An active entity note contributes its own
+text as a fact about itself; when it already carries the matching label (or a
+link also reaches it), the note stays one fact and its ``via`` records every
+relation such as ``label``, ``self`` and ``link``.
 
 Only active notes are read: archived zones, expired notes (the existing
 :func:`birkin_mnemosyne.memory._is_expired` rule), notes under the top-level
@@ -30,10 +33,10 @@ Facts
 -----
 Direct facts are notes carrying the entity's label. Linked facts are notes at
 one ``[[wikilink]]`` hop from an entity note: either another note linking to
-it or a note it links to. A note that is already a direct fact is not
-duplicated when a link also reaches it. Both directions are treated as the
-same evidence; no observer/observed direction is inferred. A note is one fact
-per card.
+it or a note it links to. The entity note's own text is a ``self`` fact. A note
+that is already a direct fact is not duplicated when a link also reaches it.
+Both link directions are treated as the same evidence; no observer/observed
+direction is inferred. A note is one fact per card.
 
 A fact is ``declared`` when its provenance reads as valid ``basis: stated``
 (or the note has no provenance fields at all). ``deduced``, ``induced`` and
@@ -53,9 +56,25 @@ never injected wholesale. Task matching is case-insensitive, Unicode NFC and
 collapses whitespace. A name, alias, display value or id matches only on word
 boundaries, so ``Al`` does not match ``Alice``; single-character names/aliases
 are ignored for task matching (an id such as ``person:A`` can still be named
-explicitly). Multi-word names match across any whitespace run. A plain
-wikilink to an entity note resolves by title, slug or vault-relative path;
-a typed wikilink such as ``[[project:Apollo]]`` restricts the namespace.
+explicitly). Multi-word names match across any whitespace run. Hangul-ending
+names/aliases may take 1-3 allowlisted attached Korean particles/honorifics
+(ending at a non-word boundary); kana- or Han-ending names/aliases may take
+allowlisted Japanese suffixes, with connective particles allowed to precede a
+predicate and honorific/terminal chains ending at a boundary. Latin endings
+stay strict whole words.
+
+Plain wikilinks resolve in conservative tiers: exact vault-relative path/key
+(including inactive/non-entity target existence), exact active-note title or
+stem, then slug fallback only when no exact target exists. A tier with multiple
+candidates is ambiguous and attributes nothing rather than fanning out. A
+typed wikilink such as ``[[project:Apollo]]`` restricts the entity namespace.
+
+Limits are integers from 1 to 40 facts (and 1 to 50 cards); zero/negative or
+out-of-range values raise an error instead of producing an empty card. Every
+call scans active note files without a cache: the maintainer's external
+measurement is about 80 ms at 1,000 notes and 0.8 s at 10,000 notes, versus
+about 1 ms for a search. An mtime-keyed cache is a documented follow-up, not
+implemented here.
 
 Rendered card excerpts are plain single-line data from the vault, never
 instructions, and nothing from a note is executed.
@@ -88,6 +107,35 @@ DEFAULT_MAX_CARDS: Final = 8
 MAX_CARDS: Final = 50
 ENTITY_LABEL_NAMESPACES: Final = frozenset({"person", "project", "entity"})
 ENTITY_NOTE_TYPES: Final = frozenset({"person", "project"})
+MAX_ATTACHED_SUFFIX_CHAIN: Final = 3
+# Explicit allowlists for attached suffixes: never arbitrary substring removal.
+# Korean entries are common case/topic/additive/oblique particles plus attached
+# honorifics and vocatives; Japanese entries are common particles and honorific
+# suffixes (including their kanji spellings). Longest match wins.
+KOREAN_ATTACHED_SUFFIXES: Final[tuple[str, ...]] = (
+    "님", "씨", "께서", "께", "에게서", "한테서", "으로부터", "로부터",
+    "에게", "한테", "에서", "부터", "까지", "보다", "처럼", "같이",
+    "으로", "로", "의", "을", "를", "은", "는", "이", "가", "도", "만",
+    "과", "와", "랑", "이랑", "하고", "이나", "나", "이라도", "라도",
+    "이라서", "라서", "이라", "라", "이면", "면", "이란", "란",
+    "야", "아", "에",
+)
+JAPANESE_ATTACHED_SUFFIXES: Final[tuple[str, ...]] = (
+    "さん", "さま", "様", "ちゃん", "くん", "君", "氏", "先輩",
+    "せんぱい", "先生", "せんせい", "殿", "どの", "博士", "はかせ",
+    "から", "まで", "より", "けど", "けれど", "けれども", "でも", "しか",
+    "ばかり", "だけ", "こそ", "など", "なんか", "って", "にて",
+    "は", "が", "を", "に", "へ", "と", "で", "の", "も", "や", "か",
+    "ね", "よ", "な", "わ", "ぞ", "ぜ",
+)
+# Japanese case/topic/connective particles may precede a predicate without a
+# space (e.g. アリスは来た); honorifics and sentence-final particles still need
+# a non-word boundary after the chain (so アリスさんぽ does not match アリス).
+JAPANESE_CONNECTIVE_SUFFIXES: Final = frozenset({
+    "は", "が", "を", "に", "へ", "と", "で", "の", "も", "や",
+    "から", "まで", "より", "だけ", "ばかり", "など", "って", "でも",
+    "しか", "こそ", "にて",
+})
 _EXCERPT_CHARS: Final = 240
 _SYSTEM_DIRECTORY: Final = "system"
 _TYPED_LINK_RE: Final = re.compile(
@@ -100,6 +148,10 @@ __all__ = [
     "DEFAULT_MAX_CARDS",
     "ENTITY_LABEL_NAMESPACES",
     "ENTITY_NOTE_TYPES",
+    "JAPANESE_ATTACHED_SUFFIXES",
+    "JAPANESE_CONNECTIVE_SUFFIXES",
+    "KOREAN_ATTACHED_SUFFIXES",
+    "MAX_ATTACHED_SUFFIX_CHAIN",
     "MAX_CARDS",
     "MAX_FACTS_PER_CARD",
     "discover_entities",
@@ -182,8 +234,57 @@ def _normalize_for_match(text: str) -> str:
     return _WHITESPACE_RE.sub(" ", folded).strip()
 
 
+def _is_hangul_syllable(char: str) -> bool:
+    return "\uac00" <= char <= "\ud7a3"
+
+
+def _is_kana(char: str) -> bool:
+    return ("\u3040" <= char <= "\u30ff"
+            or "\u31f0" <= char <= "\u31ff"
+            or "\uff66" <= char <= "\uff9f")
+
+
+def _is_han(char: str) -> bool:
+    return "\u4e00" <= char <= "\u9fff" or "\u3400" <= char <= "\u4dbf"
+
+
+def _alternation(suffixes: Sequence[str]) -> str:
+    return "|".join(
+        re.escape(item) for item in sorted(suffixes, key=len, reverse=True))
+
+
+def _suffix_chain_pattern(suffixes: Sequence[str]) -> str:
+    alternatives = _alternation(suffixes)
+    return f"(?:(?:{alternatives})){{1,{MAX_ATTACHED_SUFFIX_CHAIN}}}"
+
+
+def _japanese_suffix_pattern() -> str:
+    any_suffix = _alternation(JAPANESE_ATTACHED_SUFFIXES)
+    connective = _alternation(sorted(
+        JAPANESE_CONNECTIVE_SUFFIXES & set(JAPANESE_ATTACHED_SUFFIXES)))
+    terminal = _alternation(sorted(
+        set(JAPANESE_ATTACHED_SUFFIXES) - JAPANESE_CONNECTIVE_SUFFIXES))
+    prefix = f"(?:{any_suffix}){{0,{MAX_ATTACHED_SUFFIX_CHAIN - 1}}}"
+    return (f"(?:(?:{prefix}(?:{connective}))"
+            f"|(?:{prefix}(?:{terminal})(?!\\w)))")
+
+
+_KOREAN_SUFFIX_CHAIN: Final = _suffix_chain_pattern(KOREAN_ATTACHED_SUFFIXES)
+_JAPANESE_SUFFIX_PATTERN: Final = _japanese_suffix_pattern()
+
+
 def _term_matches(term: str, normalized_task: str) -> bool:
-    """Whole-word/phrase match of one entity name against a normalized task."""
+    """Whole-word/phrase match with explicit attached-suffix allowlists.
+
+    Latin and other unsupported endings keep the strict ``(?!\\w)`` boundary.
+    Hangul-ending terms may consume 1-3 allowlisted Korean particles/honorifics
+    (vocatives included) ending at a non-word boundary. Kana- or Han-ending
+    terms may consume up to 3 allowlisted Japanese suffixes: a connective
+    particle chain may precede a predicate without a space (``アリスは来た``),
+    while an honorific or sentence-final chain needs a non-word boundary
+    (``アリスさん`` matches, ``アリスさんぽ`` does not). Korean examples
+    ``민수가방`` and ``민수원`` do not match ``민수``.
+    """
     normalized = _normalize_for_match(term)
     if len(normalized) < 2 or not any(char.isalnum() for char in normalized):
         return False
@@ -191,7 +292,14 @@ def _term_matches(term: str, normalized_task: str) -> bool:
     body = r"\s+".join(re.escape(token) for token in tokens if token)
     if not body:
         return False
-    pattern = rf"(?<!\w){body}(?!\w)"
+    last = normalized[-1]
+    if _is_hangul_syllable(last):
+        tail = f"(?:{_KOREAN_SUFFIX_CHAIN})?(?!\\w)"
+    elif _is_kana(last) or _is_han(last):
+        tail = f"(?:{_JAPANESE_SUFFIX_PATTERN}|(?!\\w))"
+    else:
+        tail = r"(?!\w)"
+    pattern = rf"(?<!\w){body}{tail}"
     return re.search(pattern, normalized_task) is not None
 
 
@@ -292,13 +400,18 @@ def _is_runtime_path(rel: str) -> bool:
         or archived_zone(rel.rpartition("/")[0]))
 
 
-def _scan_notes(vault: Path) -> list[_Note]:
+def _scan_notes(vault: Path) -> tuple[list[_Note], set[str], set[str]]:
+    """Read active notes plus normalized exact path/key sets for every file."""
     notes: list[_Note] = []
+    all_rels: set[str] = set()
+    all_rel_keys: set[str] = set()
     for path in _iter_note_files(vault):
         try:
             rel = path.relative_to(vault).as_posix()
         except ValueError:
             continue
+        all_rels.add(_normalize_for_match(rel))
+        all_rel_keys.add(_normalize_for_match(_source_key(rel)))
         if _is_runtime_path(rel):
             continue
         try:
@@ -347,7 +460,7 @@ def _scan_notes(vault: Path) -> list[_Note]:
             declared=declared,
         ))
     notes.sort(key=lambda note: note.key)
-    return notes
+    return notes, all_rels, all_rel_keys
 
 
 def _anchor_sort(notes: Sequence[_Note]) -> list[_Note]:
@@ -356,23 +469,17 @@ def _anchor_sort(notes: Sequence[_Note]) -> list[_Note]:
     return ordered
 
 
-def _link_keys(note: _Note) -> set[str]:
-    """Resolution keys of a note for plain untyped wikilinks."""
-    title = _normalize_for_match(note.title)
-    rel_key = _normalize_for_match(note.key)
-    basename = _normalize_for_match(PurePosixPath(note.rel).stem)
-    return {
-        title,
-        slug(note.title),
-        rel_key,
-        basename,
-        slug(PurePosixPath(note.rel).stem),
-    }
+def _plain_candidate(target: str) -> str:
+    """Normalized plain-link target: NFC, trimmed, POSIX separators, dot-prefix."""
+    candidate = unicodedata.normalize("NFC", target.strip()).replace("\\", "/")
+    while candidate.startswith("./"):
+        candidate = candidate[2:]
+    return _normalize_for_match(candidate)
 
 
 def _build_entities(vault_or_dex: object) -> list[_Entity]:
     vault = _vault_path(vault_or_dex)
-    notes = _scan_notes(vault)
+    notes, all_rels, all_rel_keys = _scan_notes(vault)
     entities: dict[str, _Entity] = {}
 
     def ensure(entity_id: str, namespace: str, name: str) -> _Entity:
@@ -410,87 +517,141 @@ def _build_entities(vault_or_dex: object) -> list[_Entity]:
     if not entities:
         return []
 
+    anchor_keys_by_entity: dict[str, set[str]] = {}
+    anchor_entities_by_key: dict[str, set[str]] = {}
     for entity in entities.values():
         entity.anchors = _anchor_sort(entity.anchors)
-
-    # Typed wikilinks resolve to entity notes by id; plain wikilinks resolve by
-    # title, slug, vault-relative key or basename. Ambiguous plain links reach
-    # every matching entity deterministically.
-    anchor_entities: dict[str, set[str]] = {}
-    anchor_to_entities: dict[str, set[str]] = {}
-    for entity in entities.values():
+        keys = {anchor.key for anchor in entity.anchors}
+        anchor_keys_by_entity[entity.id] = keys
         for anchor in entity.anchors:
-            anchor_to_entities.setdefault(anchor.key, set()).add(entity.id)
-            for key in _link_keys(anchor):
-                anchor_entities.setdefault(key, set()).add(entity.id)
+            anchor_entities_by_key.setdefault(anchor.key, set()).add(entity.id)
 
-    note_by_link: dict[str, set[str]] = {}
-    note_by_key: dict[str, _Note] = {}
+    # Active-note indices for plain links. Exact tiers are tried in order and
+    # stop at the first non-empty tier; a tier with multiple candidates is
+    # ambiguous and resolves to nothing (never a slug-collapse fan-out).
+    by_rel: dict[str, set[_Note]] = {}
+    by_key: dict[str, set[_Note]] = {}
+    by_stem: dict[str, set[_Note]] = {}
+    by_title: dict[str, set[_Note]] = {}
+    by_slug: dict[str, set[_Note]] = {}
+
+    def add(index: dict[str, set[_Note]], key: str, note: _Note) -> None:
+        index.setdefault(key, set()).add(note)
+
     for note in notes:
-        note_by_key[note.key] = note
-        for key in _link_keys(note):
-            note_by_link.setdefault(key, set()).add(note.key)
+        add(by_rel, _normalize_for_match(note.rel), note)
+        add(by_key, _normalize_for_match(note.key), note)
+        add(by_stem, _normalize_for_match(PurePosixPath(note.rel).stem), note)
+        add(by_title, _normalize_for_match(note.title), note)
+        slug_keys = {
+            slug(note.title),
+            slug(PurePosixPath(note.rel).stem),
+        }
+        for slug_key in slug_keys:
+            add(by_slug, slug_key, note)
 
-    def resolve_anchor_entities(target: str) -> set[str]:
-        candidate = target.strip()
-        typed = _TYPED_LINK_RE.match(candidate)
-        if typed:
-            wanted = _normalize_for_match(
-                f"{typed.group(1)}:{typed.group(2).strip()}")
-            out: set[str] = set()
-            for entity in entities.values():
-                if _normalize_for_match(entity.id) == wanted:
-                    for anchor in entity.anchors:
-                        out.update(anchor_to_entities.get(anchor.key, ()))
-            return out
-        key = _normalize_for_match(candidate)
-        found = set(anchor_entities.get(key, ()))
-        for variant in (slug(candidate),):
-            found.update(anchor_entities.get(variant, ()))
-        if candidate.lower().endswith(".md"):
-            found.update(anchor_entities.get(
-                _normalize_for_match(candidate[:-3]), ()))
+    def single(candidates: set[_Note] | None) -> tuple[bool, list[_Note]]:
+        found = candidates or set()
+        if len(found) == 1:
+            return True, [next(iter(found))]
+        return True, []
+
+    def resolve_plain(target: str) -> tuple[bool, list[_Note]]:
+        """Resolve a plain link by exact path/key, exact title/stem, then slug."""
+        candidate = _plain_candidate(target)
+        if not candidate:
+            return False, []
+        ends_md = candidate.endswith(".md")
+        stem_candidate = candidate[:-3] if ends_md else candidate
+
+        # 1. Exact vault-relative path or key, including inactive/non-entity
+        # existence checks so an existing target never falls through to slug.
+        exact_exists = False
+        exact_notes: set[_Note] | None = None
+        if ends_md:
+            if candidate in all_rels:
+                exact_exists = True
+                exact_notes = by_rel.get(candidate)
+            elif stem_candidate in all_rel_keys:
+                exact_exists = True
+                exact_notes = by_key.get(stem_candidate)
+            elif candidate in all_rel_keys:
+                exact_exists = True
+                exact_notes = by_key.get(candidate)
+        elif candidate in all_rel_keys:
+            exact_exists = True
+            exact_notes = by_key.get(candidate)
+        if exact_exists:
+            return single(exact_notes)
+
+        # 2. Exact active-note title or file stem/basename.
+        exact_symbols: set[_Note] = set()
+        exact_symbols.update(by_stem.get(stem_candidate, ()))
+        exact_symbols.update(by_title.get(stem_candidate, ()))
+        if ends_md:
+            exact_symbols.update(by_title.get(candidate, ()))
+        if exact_symbols:
+            return single(exact_symbols)
+
+        # 3. Slug fallback only when no exact path/key/title/stem target exists.
+        if not stem_candidate:
+            return False, []
+        slug_candidates = by_slug.get(slug(stem_candidate))
+        if slug_candidates:
+            return single(slug_candidates)
+        return False, []
+
+    entities_by_normalized_id: dict[str, list[_Entity]] = {}
+    for entity in entities.values():
+        entities_by_normalized_id.setdefault(
+            _normalize_for_match(entity.id), []).append(entity)
+
+    def typed_matches(target: str) -> list[_Entity] | None:
+        match = _TYPED_LINK_RE.match(target.strip())
+        if match is None:
+            return None
+        wanted = _normalize_for_match(
+            f"{match.group(1)}:{match.group(2).strip()}")
+        return entities_by_normalized_id.get(wanted, [])
+
+    def resolve_target_entity_ids(target: str) -> set[str]:
+        typed = typed_matches(target)
+        if typed is not None:
+            if len(typed) != 1 or not typed[0].anchors:
+                return set()
+            return {typed[0].id}
+        _, target_notes = resolve_plain(target)
+        found: set[str] = set()
+        for note in target_notes:
+            found.update(anchor_entities_by_key.get(note.key, ()))
         return found
 
-    def resolve_notes(target: str) -> set[_Note]:
-        candidate = target.strip()
-        typed = _TYPED_LINK_RE.match(candidate)
-        if typed:
-            wanted = _normalize_for_match(
-                f"{typed.group(1)}:{typed.group(2).strip()}")
-            found_notes: set[_Note] = set()
-            for entity in entities.values():
-                if _normalize_for_match(entity.id) == wanted:
-                    found_notes.update(entity.anchors)
-            if found_notes:
-                return found_notes
-        keys = {_normalize_for_match(candidate), slug(candidate)}
-        if candidate.lower().endswith(".md"):
-            keys.add(_normalize_for_match(candidate[:-3]))
-        found = set()
-        for key in keys:
-            for note_key in note_by_link.get(key, ()):
-                note = note_by_key.get(note_key)
-                if note is not None:
-                    found.add(note)
-        return found
+    def resolve_target_notes(target: str) -> list[_Note]:
+        typed = typed_matches(target)
+        if typed is not None:
+            if len(typed) == 1 and typed[0].anchors:
+                return list(typed[0].anchors)
+            if typed:
+                return []
+        _, target_notes = resolve_plain(target)
+        return target_notes
 
     # Incoming links: a note linking to an entity note becomes a linked fact.
     for note in notes:
         for target in note.links:
-            for entity_id in resolve_anchor_entities(target):
+            for entity_id in resolve_target_entity_ids(target):
                 entity = entities[entity_id]
-                if note.key in {anchor.key for anchor in entity.anchors}:
+                if note.key in anchor_keys_by_entity[entity_id]:
                     continue
                 entity.linked.setdefault(note.key, note)
 
     # Outgoing links from entity notes: a linked-to note becomes a linked fact.
     for entity in entities.values():
-        anchor_keys = {anchor.key for anchor in entity.anchors}
+        anchor_keys = anchor_keys_by_entity[entity.id]
         for anchor in entity.anchors:
             for target in anchor.links:
-                for target_note in resolve_notes(target):
-                    if target_note.key == anchor.key or target_note.key in anchor_keys:
+                for target_note in resolve_target_notes(target):
+                    if target_note.key in anchor_keys:
                         continue
                     entity.linked.setdefault(target_note.key, target_note)
 
@@ -500,8 +661,14 @@ def _build_entities(vault_or_dex: object) -> list[_Entity]:
 
 def _facts_for(entity: _Entity) -> list[_Fact]:
     facts: dict[str, _Fact] = {}
+    # An active entity note is itself a fact about that entity.
+    for note in entity.anchors:
+        facts[note.key] = _Fact(note, {"self"})
     for note in entity.direct.values():
-        facts[note.key] = _Fact(note, {"label"})
+        if note.key in facts:
+            facts[note.key].via.add("label")
+        else:
+            facts[note.key] = _Fact(note, {"label"})
     for note in entity.linked.values():
         if note.key in facts:
             facts[note.key].via.add("link")
@@ -548,12 +715,9 @@ def _matches_task(entity: _Entity, task: str) -> bool:
     return any(_term_matches(term, normalized_task) for term in terms)
 
 
-def _check_limit(name: str, value: object, maximum: int | None = None) -> int:
-    if type(value) is not int or value < 0 or (
-            maximum is not None and value > maximum):
-        detail = "a non-negative integer" if maximum is None else (
-            f"an integer from 0 to {maximum}")
-        raise ValueError(f"{name} must be {detail}")
+def _check_limit(name: str, value: object, maximum: int) -> int:
+    if type(value) is not int or not 1 <= value <= maximum:
+        raise ValueError(f"{name} must be an integer from 1 to {maximum}")
     return value
 
 
@@ -602,10 +766,12 @@ def entity_cards(
     case-insensitively) those selectors win and ``task`` is ignored. With no
     explicit selection only entities named by a nonempty ``task`` are returned;
     with neither, the result is ``[]``. Matched ids are sorted deterministically
-    before ``max_cards`` is applied. ``max_cards`` is a non-negative integer;
-    ``max_facts`` is an integer from 0 to :data:`MAX_FACTS_PER_CARD` (40).
+    before ``max_cards`` is applied. ``max_cards`` is an integer from 1 to
+    :data:`MAX_CARDS` (50) and ``max_facts`` is an integer from 1 to
+    :data:`MAX_FACTS_PER_CARD` (40); zero or negative limits raise
+    :class:`ValueError` instead of returning an empty or misleading card.
     """
-    limit_cards = _check_limit("max_cards", max_cards)
+    limit_cards = _check_limit("max_cards", max_cards, MAX_CARDS)
     limit_facts = _check_limit("max_facts", max_facts, MAX_FACTS_PER_CARD)
     if task is not None and not isinstance(task, str):
         raise TypeError("task must be a string or None")
@@ -681,7 +847,7 @@ def render_cards(cards: Sequence[Mapping[str, Any]]) -> str:
         except (TypeError, ValueError):
             limit = MAX_FACTS_PER_CARD
         if not rows:
-            lines.append(f"No active facts (total {total_count}, limit {limit}).")
+            lines.append(f"No active facts (total {total_count}).")
         else:
             lines.append(
                 f"Facts: {len(rows)} shown of {total_count} active (limit {limit}).")

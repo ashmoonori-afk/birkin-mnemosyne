@@ -570,9 +570,9 @@ class VaultProvider:
         if type(max_cards) is not int or not 1 <= max_cards <= MAX_CARDS:
             raise InvalidArgument("max_cards", f"must be an integer from 1 to {MAX_CARDS}")
         max_facts = args.get("max_facts", MAX_FACTS_PER_CARD)
-        if type(max_facts) is not int or not 0 <= max_facts <= MAX_FACTS_PER_CARD:
+        if type(max_facts) is not int or not 1 <= max_facts <= MAX_FACTS_PER_CARD:
             raise InvalidArgument(
-                "max_facts", f"must be an integer from 0 to {MAX_FACTS_PER_CARD}")
+                "max_facts", f"must be an integer from 1 to {MAX_FACTS_PER_CARD}")
         cards = entity_cards(
             memory.vault, task=task, entities=entities,
             max_cards=max_cards, max_facts=max_facts)

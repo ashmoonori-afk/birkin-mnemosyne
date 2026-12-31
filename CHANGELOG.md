@@ -10,21 +10,37 @@
   `person`, `project` and `entity` labels; active `type: person`/`project`
   notes are entity notes, merged by exact id, with incoming/outgoing
   `[[wikilink]]` neighbors as linked facts and frontmatter `aliases`/`alias`
-  as extra matching names. Direct and linked evidence deduplicates per source
-  note. Facts are ordered declared first, updated descending, key ascending and
-  capped at 40 per card; archive, expired, top-level `system/` and
-  `superseded_by` notes are skipped. Tolerant provenance separates valid
-  `stated`/absent declared facts from `deduced`/`induced`/`observation` and
-  malformed inferred facts. Task matching is case-insensitive whole-word/phrase
-  matching on ids, display names and aliases, never bodies; explicit selectors
-  override task; with neither selection no cards are returned. Adds MCP
+  as extra matching names. An active entity note's own text is a `self` fact;
+  label, self and linked evidence deduplicates per source note and records the
+  relations in `via`. Plain links resolve by exact vault-relative key/path
+  (including inactive/non-entity target existence), then exact active title or
+  stem, then slug fallback only when no exact target exists; multiple
+  candidates are conservatively ambiguous and attribute nothing, so
+  `[[team/alice]]` cannot also reach `teamalice.md` through slug collapse while
+  the exact target exists. Facts are ordered declared first, updated
+  descending, key ascending and capped at 40 per card; archive, expired,
+  top-level `system/` and `superseded_by` notes are skipped, including their
+  own text. Tolerant provenance separates valid `stated`/absent declared facts
+  from `deduced`/`induced`/`observation` and malformed inferred facts. Task
+  matching is case-insensitive NFC/whitespace-normalized matching on ids,
+  display names and aliases, never bodies. Latin endings keep strict
+  word/phrase boundaries; Hangul endings may take 1-3 chained allowlisted
+  Korean particles/honorifics ending at a boundary, and kana/Han endings may
+  take allowlisted Japanese particles/honorific suffixes with connective
+  particles allowed before predicates and honorific/terminal chains ending at
+  a boundary. Single-character names/aliases are skipped; explicit selectors
+  override task; with neither selection no cards are returned. `max_facts`
+  must be 1-40 and `max_cards` 1-50 at Python, CLI, MCP and Hermes boundaries;
+  invalid limits raise a clear error rather than rendering an empty card. Adds MCP
   `memory_entity_cards` (read-only, returns cards and rendered text), CLI
   `mnemosyne entity-cards` (aliases `entities`, `entity-card`, optional
   `--json`), Hermes `birkin_memory_entity_cards`, and opt-in Hermes legacy
   prefetch injection via `VaultProvider(entity_cards_prefetch=True)` or
   `MNEMOSYNE_ENTITY_CARDS=1` (off by default; complete handoff and INDEX
   bundles unchanged). No new storage, index format, model, network call or
-  file writes.
+  file writes. The docs record the maintainer's external cost measurement
+  (about 80 ms at 1,000 notes and 0.8 s at 10,000 notes versus about 1 ms for
+  a search); an mtime-keyed cache is a documented follow-up, not implemented.
 - Optional deterministic token budgets for ranked recall. MCP `memory_search`,
   Hermes `birkin_memory_search` and CLI `mnemosyne search --max-tokens` accept
   an integer budget from 1 to 200000 and report `budget` metadata only when one

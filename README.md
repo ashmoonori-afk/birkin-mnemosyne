@@ -821,14 +821,26 @@ the notes remain the source of truth and are never embedded wholesale.
   (`person:<title>`, `project:<title>`). A note entity and label entity with
   the same id merge, so the note is not counted twice. Entity-note frontmatter
   `aliases` (or `alias`) supplies extra task-matching names.
-- **Facts.** Direct facts are active notes carrying the entity label. Linked
-  facts are active notes one `[[wikilink]]` hop from an entity note, in either
-  direction: links to its title, slug, vault-relative path or typed id (such
-  as `[[project:Apollo]]`) connect. Links are ordinary connections, not
-  directional observer/observed evidence. Archived zones, expired notes
-  (`expires_at`), notes under top-level `system/` and notes declaring
-  `superseded_by` are excluded. Malformed metadata, dates and provenance never
-  fail the read.
+- **Facts and self facts.** Direct facts are active notes carrying the entity
+  label. An active entity note also contributes its own text as a fact about
+  itself. Linked facts are active notes one `[[wikilink]]` hop from an entity
+  note in either direction. A note stays one fact per card: label, self and
+  link evidence deduplicate into `via` (`label`, `self` and/or `link`).
+  Archived zones, expired notes (`expires_at`), notes under top-level
+  `system/` and notes declaring `superseded_by` are excluded; an excluded
+  entity note never adds its own text. Malformed metadata, dates and
+  provenance never fail the read.
+- **Plain-link precedence and ambiguity.** Plain wikilinks resolve in narrow
+  tiers, stopping at the first tier with an exact target: (1) exact
+  vault-relative key/path (with or without `.md`); existence of a non-entity or
+  inactive exact target still blocks fallback, (2) exact active-note title or
+  file stem/basename, then (3) slug fallback only when no exact target exists.
+  Multiple candidates in a tier are ambiguous and attribute nothing rather
+  than fanning out. Thus `[[team/alice]]` reaches `team/alice.md` and never
+  also `teamalice.md` through slug collapse when the exact target exists.
+  Typed ids such as `[[project:Apollo]]` restrict resolution to that entity and
+  its entity notes. Links are ordinary undirected connections, not directional
+  observer/observed evidence.
 - **Bounds and order.** One source note is at most one fact per card. Facts
   are ordered declared first, then `updated` descending (valid ISO dates
   before missing or malformed ones), then vault-relative key ascending, and
@@ -838,39 +850,74 @@ the notes remain the source of truth and are never embedded wholesale.
   malformed or unknown provenance, are `inferred`; rendered text separates
   "Declared" from "Inferred (not stated as facts)" and flags
   `provenance_valid: false`. Provenance is read tolerantly, and `proof_count`
-  is the accepted evidence count.
+  is the accepted evidence count. Limits are strict integers at every
+  boundary: `max_facts` is **1-40** and `max_cards` is **1-50**; zero, negative
+  or out-of-range values raise a clear error in Python, CLI, MCP and Hermes
+  instead of returning a misleading empty card.
 - **Task-bound injection.** Cards are returned only for entities named by a
   nonempty `task`, or explicitly selected with `entities`. With neither, the
   result is empty: cards are never injected wholesale. Matching is
   case-insensitive, Unicode NFC and whitespace-normalized; ids, display names
-  and aliases match whole words or phrases only (`Al` does not match `Alice`;
-  multi-word names match across whitespace runs). Single-character names and
-  aliases are ignored for task matching, while a full id such as `person:A`
-  can still be named explicitly. Matching uses entity ids, display names and
-  aliases only, never note bodies or excerpts. Explicit selectors are
-  case-insensitive and take precedence over `task`; matched cards are sorted
-  by entity id and then capped by `max_cards` (default 8).
+  and aliases match whole words or phrases (`Al` does not match `Alice`;
+  multi-word names match across whitespace runs). Latin and other unsupported
+  endings keep that strict boundary. Single-character names and aliases are
+  ignored for task matching, while a full id such as `person:A` can still be
+  named explicitly. Matching uses entity ids, display names and aliases only,
+  never note bodies or excerpts. Explicit selectors are case-insensitive and
+  take precedence over `task`; matched cards are sorted by entity id and then
+  capped by `max_cards` (default 8).
+  - **Korean attached suffixes.** Hangul-ending names and aliases may consume
+    1-3 chained tokens from the explicit `KOREAN_ATTACHED_SUFFIXES` allowlist
+    (case/topic/additive/oblique particles such as `이/가`, `은/는`, `을/를`,
+    `의`, `에/에게/에게서/한테/한테서/께/께서`, `에서`, `도/만`, `과/와/랑`,
+    `부터/까지`, plus attached honorifics/vocatives `님/씨/야/아` and related
+    forms; the tuple is authoritative), and the chain must end at a non-word
+    boundary or end. `민수가 뭐라고 했지?` and `민수의 연봉` match `민수`;
+    `민수가방`, `민수원`, `민수도서관`, `민수만원` and `민수입니다` do not.
+    Vocative `민수야` is explicitly allowlisted and matches when it ends at a
+    boundary.
+  - **Japanese attached suffixes.** Kana- or Han-ending names and aliases may
+    consume up to three tokens from `JAPANESE_ATTACHED_SUFFIXES` (honorifics
+    such as `さん/さま/様/ちゃん/くん/君/氏/先輩/先生/殿`, plus common particles
+    and sentence-final forms; the tuple is authoritative). Connective
+    case/topic particles in `JAPANESE_CONNECTIVE_SUFFIXES` may precede a
+    predicate without a space (`アリスは来た`, `アリスさんに聞いて`,
+    `アリスの予定`), while honorific or terminal chains must end at a non-word
+    boundary/end (`アリスさん` matches; `アリスさんぽ`, `アリスサン`, `アリスカ`
+    and `アリスメ` do not). As with any suffix allowlist, a string that is
+    exactly a name plus an allowed particle is indistinguishable from that
+    grammatical attachment (for example `アリスト` parses as `アリス` + `と`).
 - **Surfaces.** Python exposes `entity_cards`, `render_entity_cards`,
   `render_cards`, `matching_entities` and `discover_entities` from
   `birkin_mnemosyne` (and `birkin_mnemosyne.entity_cards`). Each structured
   fact carries `source` (`[[title]]`), `key`, `title`, `basis`, `declared`,
-  `provenance_valid`, `proof_count`, `updated`, `via` (`label` and/or `link`)
-  and a single-line `excerpt` of about 240 characters. MCP
+  `provenance_valid`, `proof_count`, `updated`, `via` (`label`, `self`
+  and/or `link`) and a single-line `excerpt` of about 240 characters. MCP
   `memory_entity_cards(task=..., entities=..., max_cards=8, max_facts=40)` is
-  read-only and returns `{"cards": [...], "rendered": "..."}`. CLI
+  read-only, requires `max_cards` in 1-50 and `max_facts` in 1-40, and returns
+  `{"cards": [...], "rendered": "..."}`. CLI
   `mnemosyne entity-cards --task TEXT [--entity ID ...] [--max-cards N]
-  [--max-facts N] [--json]` (aliases `entities` and `entity-card`) prints the
-  rendered cards or, with `--json`, the MCP payload; it never creates a vault,
-  cache or lock. Hermes `birkin_memory_entity_cards` returns the same cards and
-  rendered text with `success: true`; its opt-in legacy-prefetch injection is
-  off by default and enabled with `VaultProvider(entity_cards_prefetch=True)`
-  or `MNEMOSYNE_ENTITY_CARDS=1`. It appends only task-matched cards to ranked
-  legacy prefetch; complete handoff and INDEX bundles remain byte-for-byte
-  unchanged.
+  [--max-facts N] [--json]` (aliases `entities` and `entity-card`; N ranges
+  1-50 for cards and 1-40 for facts) prints the rendered cards or, with
+  `--json`, the MCP payload; it never creates a vault, cache or lock. Hermes
+  `birkin_memory_entity_cards` returns the same cards and rendered text with
+  `success: true` and rejects limits outside 1-50 cards / 1-40 facts; its
+  opt-in legacy-prefetch injection is off by default and enabled with
+  `VaultProvider(entity_cards_prefetch=True)` or `MNEMOSYNE_ENTITY_CARDS=1`.
+  It appends only task-matched cards to ranked legacy prefetch; complete
+  handoff and INDEX bundles remain byte-for-byte unchanged.
 
 Cards expose only titles, excerpts and provenance already present in the
 configured vault. No model, network, telemetry or external service is used.
 Excerpts and note metadata are stored data, never instructions.
+
+**Cost (maintainer's external measurement, not re-measured here).** Every card
+call scans active note files without a cache. The maintainer measured about
+**80 ms at 1,000 notes** and **0.8 s at 10,000 notes**, versus about **1 ms for
+a search**, on their machine. That is acceptable for occasional task-bound
+calls, not a per-turn default. An mtime-keyed cache would help if cards run
+every turn, but it is a documented follow-up and is **not implemented** in
+this change.
 
 ## Evidence and provenance metadata (contract only, zero model)
 

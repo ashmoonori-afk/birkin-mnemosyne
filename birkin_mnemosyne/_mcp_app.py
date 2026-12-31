@@ -479,7 +479,7 @@ def create_server(vault: Path, *, evidence_required: bool = False,
             "(case-insensitive); overrides task selection when supplied")] = None,
         max_cards: Annotated[int, Field(ge=1, le=MAX_CARDS)] = DEFAULT_MAX_CARDS,
         max_facts: Annotated[int, Field(
-            ge=0, le=MAX_FACTS_PER_CARD)] = MAX_FACTS_PER_CARD,
+            ge=1, le=MAX_FACTS_PER_CARD)] = MAX_FACTS_PER_CARD,
     ) -> dict[str, Any]:
         """Derive compact read-only entity cards from active vault notes.
 

@@ -217,7 +217,7 @@ def tool_schemas() -> list[dict[str, Json]]:
                         "description": "Maximum number of cards to return.",
                     },
                     "max_facts": {
-                        "type": "integer", "minimum": 0,
+                        "type": "integer", "minimum": 1,
                         "maximum": MAX_FACTS_PER_CARD,
                         "default": MAX_FACTS_PER_CARD,
                         "description": "Maximum facts per card (never above 40).",
