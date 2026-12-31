@@ -334,6 +334,80 @@ def test_unclosed_frontmatter_is_not_catalogued_or_accepted_as_evidence(tmp_path
     assert _observations_other_than_seed(tmp_path) == []
 
 
+def test_closed_damaged_headers_interact_consistently_with_observation_gate(tmp_path):
+    huge = "9" * 5000
+    _write(tmp_path / "knowledge/damaged-confidence.md", (
+        "---\n"
+        'title: "Damaged confidence"\n'
+        "type: topic\n"
+        f"confidence: {huge}\n"
+        "tags: []\n"
+        "---\n\n"
+        "Damaged closed confidence body line.\n"
+    ))
+    _write(tmp_path / "knowledge/damaged-evidence.md", (
+        "---\n"
+        'title: "Damaged evidence"\n'
+        "type: topic\n"
+        f"evidence: [1, {huge}]\n"
+        "---\n\n"
+        "Damaged closed evidence body line.\n"
+    ))
+    _write(tmp_path / "knowledge/damaged-proof-count.md", (
+        "---\n"
+        'title: "Damaged proof count"\n'
+        "type: topic\n"
+        f"proof_count: {huge}\n"
+        "---\n\n"
+        "Damaged closed proof count body line.\n"
+    ))
+    # Upstream #125 tolerates these closed damaged headers: the unreadable
+    # number stays as written and the clean body after the closing --- remains.
+    confidence_path = tmp_path / "knowledge/damaged-confidence.md"
+    meta, body = frontmatter.parse(confidence_path.read_text("utf-8"))
+    assert meta["title"] == "Damaged confidence"
+    assert meta["confidence"] == huge
+    assert body.strip() == "Damaged closed confidence body line."
+    # It is a closed header, not an unclosed pseudo-header: its clean body is
+    # usable as raw evidence and the header never enters the body/catalog text.
+    catalog = mechanical_observation_catalog(tmp_path, now=NOW)
+    sources = {note["source"] for note in catalog["notes"]}
+    assert "knowledge/damaged-confidence.md" in sources
+    assert "knowledge/damaged-evidence.md" not in sources
+    assert "knowledge/damaged-proof-count.md" not in sources
+    confidence_note = next(note for note in catalog["notes"]
+                           if note["source"] == "knowledge/damaged-confidence.md")
+    assert confidence_note["body"].strip() == \
+        "Damaged closed confidence body line."
+    assert "confidence:" not in confidence_note["body"]
+    accepted = evaluate_observation_plan(
+        tmp_path, _plan(_deduced(
+            title="Damaged confidence body", source="knowledge/damaged-confidence.md",
+            quote="Damaged closed confidence body line.")), now=NOW)
+    assert accepted.accepted and accepted.dropped == []
+    header_quote = evaluate_observation_plan(
+        tmp_path, _plan(_deduced(
+            title="Damaged confidence header", source="knowledge/damaged-confidence.md",
+            quote="Damaged confidence")), now=NOW)
+    assert header_quote.accepted == []
+    assert "not found verbatim" in header_quote.dropped[0]["reason"]
+    assert "unclosed frontmatter" not in header_quote.dropped[0]["reason"]
+    # A damaged but closed header that declares provenance keys is unreadable
+    # provenance (invalid), so the note is refused rather than silently stated.
+    for index, (source, quote) in enumerate((
+        ("knowledge/damaged-evidence.md", "Damaged closed evidence body line."),
+        ("knowledge/damaged-proof-count.md", "Damaged closed proof count body line."),
+    )):
+        out = evaluate_observation_plan(
+            tmp_path, _plan(_deduced(
+                title=f"Damaged provenance source {index}", source=source,
+                quote=quote)), now=NOW)
+        assert out.accepted == [] and len(out.dropped) == 1
+        assert "malformed provenance" in out.dropped[0]["reason"]
+    # No observation was applied by the previews.
+    assert _observations_other_than_seed(tmp_path) == []
+
+
 def test_catalog_caps_are_deterministic_newest_first_and_bounded(tmp_path):
     _write(tmp_path / "knowledge/a.md", _note_text(
         "A", "A" * 50, updated="2026-01-01"))
