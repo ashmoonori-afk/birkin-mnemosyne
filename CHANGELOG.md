@@ -47,6 +47,9 @@
   notes and `39` ms -> `108` ms at 10,000. The gain is small and depends on
   topical links; caching adjacency between queries is a possible follow-up,
   not implemented here.
+- Hermes ranked prefetch can skip snippets already returned from the same
+  note revision with `MNEMOSYNE_PREFETCH_SKIP_REPEATS=1`. A query that finds
+  a different passage in that note still returns it.
 - Optional deterministic token budgets for ranked recall. MCP `memory_search`,
   Hermes `birkin_memory_search` and CLI `mnemosyne search --max-tokens` accept
   an integer budget from 1 to 200000 and report `budget` metadata only when one
@@ -114,6 +117,12 @@ This vertical slice exposes only the CLI/store surface. MCP, the Hermes
 provider, the vault CLI commands, INDEX, handoffs and semantic retrieval
 remain vault-only and are not wired to SQLite yet; SQLite writes beyond
 migration remain library-only through `SqliteStore`.
+
+### Fixed
+
+- One damaged note header no longer stops every search of the vault. A number
+  with more digits than Python reads, or lists nested more than 32 deep, stay
+  text; a header indented past the recursion limit gives no metadata.
 
 ### Unchanged
 
