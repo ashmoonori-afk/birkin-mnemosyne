@@ -18,6 +18,7 @@ import pytest
 from birkin_mnemosyne import VaultMemory, evaluate_plan, mnemosyne
 from birkin_mnemosyne import graph_retrieval as gr
 from birkin_mnemosyne.curation_apply import apply_plan as apply_curation_plan
+from birkin_mnemosyne.label_frontmatter import provenance_text, scoring_text
 from birkin_mnemosyne.mnemosyne import AUTO_LINK_MARKER
 
 
@@ -494,6 +495,114 @@ def test_auto_link_marker_survives_a_note_rewrite_and_index_reload(tmp_path):
     assert "appended body" in text
     reloaded = _engine(vault)
     assert reloaded.entries()["source"]["auto_links"] == ["target"]
+
+
+def test_auto_marker_is_provenance_only_not_scoring_text():
+    raw = (
+        "---\ntitle: Marker note\ntype: topic\n---\n\n"
+        "quokka body [[Target]] <!-- keep-this-comment -->\n"
+        f"- [[Target]] {AUTO_LINK_MARKER}\n"
+        "variant <!--   birkin:auto-link   --> tail\n"
+    ).encode("utf-8")
+    text = scoring_text(raw)
+    assert "birkin:auto-link" not in text
+    assert "keep-this-comment" in text          # arbitrary comments stay
+    assert "[[Target]]" in text                 # wikilinks stay
+    assert "tail" in text
+    provenance = provenance_text(raw)
+    assert AUTO_LINK_MARKER in provenance
+    assert "keep-this-comment" in provenance
+    assert "birkin:auto-link" in provenance
+    assert "<!--   birkin:auto-link   -->" in provenance
+
+
+def test_auto_marker_does_not_change_terms_doclen_or_lexical_scores(tmp_path):
+    auto_raw = (
+        "---\ntitle: Shared\ntype: topic\n---\n\nquokka habitat\n\n"
+        f"## Related\n- [[Target]] {AUTO_LINK_MARKER}\n"
+    ).encode("utf-8")
+    manual_raw = (
+        "---\ntitle: Shared\ntype: topic\n---\n\nquokka habitat\n\n"
+        "## Related\n- [[Target]]\n"
+    ).encode("utf-8")
+    auto_entry = mnemosyne._entry_from_bytes(
+        auto_raw, "source.md", 0.0, len(auto_raw))
+    manual_entry = mnemosyne._entry_from_bytes(
+        manual_raw, "source.md", 0.0, len(manual_raw))
+    assert auto_entry["terms"] == manual_entry["terms"]
+    assert auto_entry["doclen"] == manual_entry["doclen"]
+    assert auto_entry["summary"] == manual_entry["summary"]
+    assert auto_entry["links"] == manual_entry["links"] == ["Target"]
+    assert auto_entry["auto_links"] == ["Target"]
+    assert manual_entry["auto_links"] == []
+
+    roots = []
+    for name, linked in (("auto", True), ("manual", False)):
+        root = tmp_path / name
+        root.mkdir()
+        _raw_note(
+            root, "source", "quokka habitat",
+            links=() if linked else ("target",),
+            auto_links=("target",) if linked else ())
+        _raw_note(root, "target", "wombat burrow")
+        roots.append((root, _engine(root)))
+    auto_root, auto_eng = roots[0]
+    manual_root, manual_eng = roots[1]
+    for query in ("quokka", "target"):
+        auto_hits = auto_eng.search(query)
+        manual_hits = manual_eng.search(query)
+        assert [h["slug"] for h in auto_hits] == [
+            h["slug"] for h in manual_hits]
+        assert [h["score"] for h in auto_hits] == pytest.approx(
+            [h["score"] for h in manual_hits])
+    # Full note reads and raw files keep the provenance marker; a displayed
+    # snippet never exposes the marker words as if they were note content.
+    raw_auto = (auto_root / "source.md").read_text(encoding="utf-8")
+    assert f"- [[target]] {AUTO_LINK_MARKER}" in raw_auto
+    mem = VaultMemory({"vault_path": str(auto_root)})
+    assert AUTO_LINK_MARKER in (mem.get_note("source") or "")
+    source_hit = next(h for h in mem.search("target")
+                      if h["title"] == "source")
+    assert AUTO_LINK_MARKER not in source_hit["snippet"]
+    assert "birkin:auto-link" not in source_hit["snippet"]
+    assert "[[target]]" in source_hit["snippet"] or "target" in source_hit[
+        "snippet"].lower()
+    assert (manual_root / "source.md").read_text(
+        encoding="utf-8").count(AUTO_LINK_MARKER) == 0
+
+
+def test_dense_auto_marker_is_not_searchable_but_graph_and_file_keep_it(
+        tmp_path):
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    mem = VaultMemory({"vault_path": str(vault)})
+    mem.write_note("Alpha", "quokka habitat", zone="inbox")
+    mem.write_note("Beta", "wombat burrow", zone="inbox")
+    mem.write_note("Gamma", "tapir den", zone="topic-zone")
+    plan = {"plan_version": 1, "ops": [
+        {"op": "rezone", "slug": "alpha", "zone": "topic-zone"},
+        {"op": "rezone", "slug": "beta", "zone": "topic-zone"},
+    ], "summary": "filed"}
+    out = evaluate_plan(vault, plan, apply=True, provider="test")
+    assert any(op.get("auto") is True for op in out.accepted
+               if op["op"] == "link")
+    eng = _engine(vault)
+    alpha_path = vault / eng.note_meta("alpha")["rel"]
+    raw_alpha = alpha_path.read_text(encoding="utf-8")
+    assert AUTO_LINK_MARKER in raw_alpha
+    assert "[[Gamma]]" in raw_alpha
+
+    # The marker words never become searchable terms, with graph off or on.
+    for query in ("birkin", "auto link", "auto-link", "birkin:auto-link"):
+        assert eng.search(query) == []
+        assert eng.search(query, graph=True) == []
+    # Ordinary terms and the auto link's structural edge still work.
+    plain = eng.search("quokka")
+    assert [h["slug"] for h in plain] == ["alpha"]
+    assert all("retrieval" not in h for h in plain)
+    wide = eng.search("quokka", graph=True)
+    assert [h["slug"] for h in wide] == ["alpha", "beta", "gamma"]
+    assert wide[1]["retrieval"]["graph_hops"] == 1
 
 
 # ---------------- host surfaces (MCP / Hermes / CLI) ------------------------

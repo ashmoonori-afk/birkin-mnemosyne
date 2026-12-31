@@ -32,6 +32,7 @@ an index entry.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -50,6 +51,7 @@ GRAPH_WEIGHT = 0.5            # RRF vote of the graph arm (lexical is 1.0)
 # Marker appended to dense zone links written by curation.  Legacy auto links
 # (written before this marker existed) are indistinguishable from manual ones.
 AUTO_LINK_MARKER = "<!-- birkin:auto-link -->"
+AUTO_LINK_RE = re.compile(r"<!--\s*birkin:auto-link\s*-->")
 
 
 @dataclass(frozen=True)
@@ -261,6 +263,7 @@ def expand_graph(
     return ranked[:max(0, max_candidates)]
 
 __all__ = [
+    "AUTO_LINK_RE",
     "AUTO_LINK_MARKER",
     "GRAPH_AUTO_WEIGHT",
     "GRAPH_DEPTH",

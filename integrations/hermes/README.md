@@ -287,8 +287,22 @@ neighbours. `zone`, `include_archive`, expiry, `labels` and declared
 `superseded_by` filters are honored. Recall budgets pack the complete hit, so
 `retrieval` counts toward `max_tokens` when both options are on.
 
+The marker remains in the Markdown file and in full note reads as link
+provenance, but it is excluded from `scoring_text`, indexed terms, document
+length, summaries, displayed search snippets and semantic vectors. Searching
+for `birkin` or `auto link` therefore does not match tagged notes, while
+arbitrary HTML comments and the wikilinks themselves remain searchable.
+
 This is an opt-in structural expansion and not a semantic entity graph; no
-model, embedding, network, or vendor recall number is involved.
+model, embedding, network, or vendor recall number is involved. The
+maintainer's independent measurement on the same 972 ML6 questions with links
+added (not our benchmark run and not a universal guarantee) found no gain on
+link-free notes, a slight decrease with random links (`0.713` -> `0.710`
+R@5), and a small gain with three topical links per note at 1,000 notes:
+R@5 `0.710` -> `0.721` and MRR `0.636` -> `0.650`.
+Graph-on query latency was about `1.1` -> `10.4` ms at 1,000 notes and
+`39` -> `108` ms at 10,000. Caching adjacency between queries is a possible
+follow-up, not implemented here.
 
 Ask Hermes to remember a synthetic fact, then recall it in a new session.
 Unmatched searches return no results. Invalid arguments return an error without

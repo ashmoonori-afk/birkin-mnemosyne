@@ -29,7 +29,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from .mnemosyne import (IDENTITY_ZONE, MAX_ZONES, TYPE_ZONE,
+from .mnemosyne import (AUTO_LINK_RE, IDENTITY_ZONE, MAX_ZONES, TYPE_ZONE,
                         WIKILINK_RE, Mnemosyne, expansion_weights,
                         normalize_zone)
 from .atomic import atomic_write_bytes
@@ -721,6 +721,9 @@ def _snippet(text: str, terms: list[str] | str, width: int = 240) -> str:
     context-token cost. A denser snippet is the cheap fix: pay ~240 chars in
     the search result, save a full-note read.
     """
+    # Link-provenance markers stay in the raw note but never appear in a
+    # displayed snippet as if they were note content.
+    text = AUTO_LINK_RE.sub("", text)
     if isinstance(terms, str):
         terms = [terms]
     low, offsets = _normalize(text)

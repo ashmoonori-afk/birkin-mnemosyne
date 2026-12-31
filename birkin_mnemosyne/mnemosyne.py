@@ -56,6 +56,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from . import frontmatter
 from . import graph_retrieval
 from .graph_retrieval import (AUTO_LINK_MARKER as AUTO_LINK_MARKER,
+                              AUTO_LINK_RE as AUTO_LINK_RE,
                               GRAPH_AUTO_WEIGHT as GRAPH_AUTO_WEIGHT,
                               GRAPH_DEPTH as GRAPH_DEPTH,
                               GRAPH_HOP_DECAY as GRAPH_HOP_DECAY,
@@ -68,7 +69,7 @@ from .graph_retrieval import (AUTO_LINK_MARKER as AUTO_LINK_MARKER,
                               GraphHit as GraphHit)
 from .labels import read_labels
 from .label_values import LabelError, normalize_labels
-from .label_frontmatter import scoring_text
+from .label_frontmatter import provenance_text, scoring_text
 from .atomic import atomic_write, atomic_write_bytes
 from .vault_lock import VaultLock
 from .vault_paths import archived_zone, checked_note_path, hidden_or_cache
@@ -117,7 +118,6 @@ IDENTITY_ZONE = "identity"
 
 ZONE_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
 WIKILINK_RE = re.compile(r"\[\[([^\]|#]+)(?:[|#][^\]]*)?\]\]")
-AUTO_LINK_RE = re.compile(r"<!--\s*birkin:auto-link\s*-->")
 
 
 def auto_link_targets(text: str) -> list[str]:
@@ -461,6 +461,7 @@ def _entry_from_bytes(raw: bytes, rel: str, mtime: float,
     """The index entry of one note document, wherever its bytes are kept
     (a vault file or a row of :class:`birkin_mnemosyne.store.SqliteStore`)."""
     text = scoring_text(raw)
+    provenance = provenance_text(raw)
     meta, body = frontmatter.parse(text)
     try:
         labels = read_labels(raw)
@@ -491,7 +492,7 @@ def _entry_from_bytes(raw: bytes, rel: str, mtime: float,
         "type": str(meta.get("type", "topic")),
         "tags": tags, "labels": list(labels or ()),
         "links": sorted(set(WIKILINK_RE.findall(text))),
-        "auto_links": auto_link_targets(text),
+        "auto_links": auto_link_targets(provenance),
         "created": str(meta.get("created", "")),
         "updated": str(meta.get("updated", "")),
         "confidence": confidence,

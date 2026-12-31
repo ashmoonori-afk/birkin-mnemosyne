@@ -47,7 +47,7 @@ from . import mnemosyne as _engine
 from .curation import _snapshot
 from .curation_contract import PLAN_VERSION
 from .curation_gate import validate_clamp
-from .label_frontmatter import scoring_text
+from .label_frontmatter import provenance_text, scoring_text
 from .memory import VaultMemory, _compose_note, _write_args
 from .mnemosyne import (
     ARCHIVE_ZONE,
@@ -623,7 +623,8 @@ class SqliteStore:
                     "links": json.loads(links), "created": created,
                     "updated": updated, "confidence": confidence,
                     "polarity": polarity, "expires_at": expires_at,
-                    "auto_links": _engine.auto_link_targets(text),
+                    "auto_links": _engine.auto_link_targets(
+                        provenance_text(raw_doc)),
                     "superseded_by": (str(meta["superseded_by"])
                                       if meta.get("superseded_by") else None),
                     "summary": summary, "mtime": changed_ms / 1000.0,

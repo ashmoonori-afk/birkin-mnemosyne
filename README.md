@@ -239,7 +239,12 @@ How it ranks (constants live in
   forward carry the HTML comment marker `<!-- birkin:auto-link -->` and weigh
   `GRAPH_AUTO_WEIGHT=0.25`. Legacy dense links written before the marker are
   indistinguishable from handwritten links and keep the normal 1.0 weight;
-  existing files are never rewritten to classify them.
+  existing files are never rewritten to classify them. The marker is
+  provenance only: it stays in the Markdown file and in full note reads, but
+  `scoring_text` removes it before indexing, so its words never enter terms,
+  document length, summaries, search snippets or semantic vectors. Other
+  HTML comments and the wikilinks themselves remain searchable; searching
+  `birkin` or `auto link` does not match tagged notes.
 - Expansion is bounded: at most `GRAPH_MAX_FANOUT=32` strongest neighbours per
   node, `GRAPH_MAX_FRONTIER=64` frontier nodes and
   `GRAPH_MAX_CANDIDATES=64` returned candidates, with deterministic
@@ -269,6 +274,17 @@ vendor data. The default retrieval benchmark corpus has no wikilinks, so
 `bm25` and `bm25-graph` there (no delta expected). The deterministic fixture
 in `tests/test_graph_retrieval.py` shows a graph-only neighbour found with
 `graph=True` and absent with `graph=False`, with exact-match order preserved.
+
+The maintainer independently measured the same 972 ML6 test questions with
+links added (maintainer measurement on the same 972 ML6 questions, not our
+benchmark run and not a universal guarantee): at 1,000 notes graph on matched
+graph off with no links (`0.712` R@5); with three topical links per note it
+moved R@5 from `0.710` to `0.721` and MRR from `0.636` to `0.650`; with three
+random links per note R@5 went from `0.713` with graph off to `0.710` with
+graph on. Turning graph on raised query latency from about `1.1` ms to `10.4`
+ms at 1,000 notes and from `39` ms to `108` ms at 10,000 notes. The gain is
+small and depends on links being topical. Caching adjacency between queries
+is a possible follow-up, not implemented here.
 
 ### Recall token budget (optional)
 
