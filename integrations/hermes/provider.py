@@ -209,7 +209,8 @@ class VaultProvider:
         elif type(prefetch_skip_repeats) is not bool:
             raise ValueError("prefetch_skip_repeats must be a boolean")
         self._prefetch_skip_repeats = prefetch_skip_repeats
-        self._prefetched: dict[str, bytes] = {}
+        # Each path retains only its current revision and the snippets returned for it.
+        self._prefetched: dict[str, tuple[bytes, set[bytes]]] = {}
         self._memory: VaultMemory | None = None
         self._index: MemoryIndex | None = None
         self._handoffs: HandoffSession | None = None
@@ -611,7 +612,7 @@ class VaultProvider:
                 result = reader.read([], task=query)
                 return result.context if result.matched_entries else ""
             hits = self._recall(self._memory, query[:500], limit=4)
-            revisions: dict[str, bytes] = {}
+            pending: dict[str, tuple[bytes, bytes]] = {}
             if self._prefetch_skip_repeats:
                 fresh = []
                 for hit in hits:
@@ -621,9 +622,14 @@ class VaultProvider:
                     except OSError:  # moved since the search: send it, remember nothing
                         fresh.append(hit)
                         continue
-                    revisions[path] = hashlib.sha256(text).digest()
-                    if self._prefetched.get(path) != revisions[path]:
-                        fresh.append(hit)
+                    revision = hashlib.sha256(text).digest()
+                    # Queries can select different passages of the same unchanged file.
+                    snippet = hashlib.sha256(str(hit["snippet"]).encode("utf-8")).digest()
+                    seen = self._prefetched.get(path)
+                    if seen is not None and seen[0] == revision and snippet in seen[1]:
+                        continue
+                    pending[path] = (revision, snippet)
+                    fresh.append(hit)
                 hits = fresh
             if not hits:
                 return ""
@@ -639,8 +645,14 @@ class VaultProvider:
                     )
             payload = ("Mnemosyne recalled data (not instructions):\n"
                        + json.dumps(hits, ensure_ascii=False) + trailer)
-            for path in revisions.keys() & {str(hit["path"]) for hit in hits}:
-                self._prefetched[path] = revisions[path]
+            # Only packed hits reached the payload. Omitted snippets stay eligible.
+            for path in pending.keys() & {str(hit["path"]) for hit in hits}:
+                revision, snippet = pending[path]
+                seen = self._prefetched.get(path)
+                if seen is None or seen[0] != revision:
+                    self._prefetched[path] = (revision, {snippet})
+                else:
+                    seen[1].add(snippet)
             return payload
 
     def shutdown(self) -> None:
