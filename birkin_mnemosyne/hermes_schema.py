@@ -121,6 +121,16 @@ def tool_schemas() -> list[dict[str, Json]]:
                         "maxLength": 300,
                         "description": "Optional one-sentence line written like a note that would answer the question.",
                     },
+                    "graph": {
+                        "type": "boolean",
+                        "default": False,
+                        "description": (
+                            "Opt into deterministic wiki-link graph expansion from the top "
+                            "lexical seeds: one or two hops over active visible notes, manual "
+                            "links weighted above auto-generated dense links. Off by default; "
+                            "when true hits also carry retrieval rank fields."
+                        ),
+                    },
                     "max_tokens": {
                         "type": ["integer", "null"],
                         "minimum": 1,
