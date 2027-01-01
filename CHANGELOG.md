@@ -52,8 +52,9 @@
   `Consolidation.undo` path and MCP `memory_review_undo` still undo both kinds,
   and a missing/tampered kind is refused as malformed. Handled
   failures roll back; uncertain failures leave a recoverable
-  `recovery-required` journal. Reruns are refused without overwriting. No
-  supersession fields are written; conflict resolution stays deferred.
+  `recovery-required` journal. Reruns are refused without overwriting. P4b
+  itself writes no supersession fields and performs no conflict resolution;
+  that remains the separate P1a curation supersession feature.
 - MCP tools `memory_observation_catalog` (read-only bounded catalog plus plan
   help) and `memory_observe(plan, apply=false)` (strict Pydantic input schema,
   dry run by default, `generated_by: "observations:mcp"`, never calls a model);
@@ -68,6 +69,44 @@
   outside fenced code blocks (unclosed fences extend to the end of the body).
   New tests cover the owner fixtures, fence variants and receipt-kind
   tampering; ordinary review undo and observation undo keep working.
+- First-class supersession state (phase P1a), deterministic and zero-model.
+  Curation `supersede` now writes additive frontmatter on the stale note:
+  `superseded_by` is the replacement's vault-relative POSIX path and
+  `superseded_at` a UTC ISO-8601 timestamp; the replacement optionally records
+  an additive inline `supersedes` list. The readable
+  `> Superseded by [[Title]]` marker and reciprocal `## Related` link stay.
+  Header edits preserve comments, unknown fields, BOM, line endings and body;
+  notes without frontmatter get a minimal header; malformed headers are
+  refused without changing either note. Legacy text-only markers are not
+  treated as state.
+  The curation gate rejects self-supersedes, duplicate/conflicting supersedes
+  of a note that already has `superseded_by`, archived sources/targets and
+  cycles; chains `A -> B -> C` are allowed. Every applied supersede is one
+  `.mnemosyne-reviews` transaction with both original/new byte images and
+  hashes, surfaced as `transaction_id` in the `effected` record. Undo through
+  `Consolidation.undo`, `memory_review_undo(..., confirm=true)` or
+  `mnemosyne undo --transaction` restores both notes byte-exact and refuses if
+  either post-image was edited; multiple supersede ops are separate
+  transactions.
+  Ordinary recall excludes notes with valid `superseded_by` state by default
+  while keeping remaining hits' scores and order unchanged; superseded hits
+  are included on request with `status: "superseded"`, `superseded_by` and
+  `superseded_at`. `Mnemosyne.search` and `VaultMemory.search` gain
+  `include_superseded=False`; MCP `memory_search` and Hermes
+  `birkin_memory_search` gain optional `include_superseded` (default false);
+  CLI `mnemosyne search` gains `--include-superseded`; legacy ranked prefetch
+  uses the default exclusion. Get-note/show surfaces always report `status`
+  (active/superseded), `superseded_by` and `superseded_at`; lists keep showing
+  non-archived superseded notes with declared-only state fields; `render()`
+  omits superseded notes from the prompt digest. INDEX and handoff prefetch
+  bundles remain complete and untouched (route current notes in INDEX).
+  Index cache schema is version 6 so older caches rebuild; SQLite recall reads
+  supersession from stored note bytes (including `migrate`) and supports
+  `include_superseded`. Read-only `mnemosyne doctor` adds
+  `notes.superseded` and a `supersession` section with `superseded`,
+  `legacy_markers`, `ok` and `issues` (`broken_target`, `target_archived`,
+  `cycle`, `duplicate_key`, `malformed_reference`). Full `as_of`/
+  `valid_from`/`valid_until` queries remain P1b.
 - Hermes ranked prefetch can skip snippets already returned from the same
   note revision with `MNEMOSYNE_PREFETCH_SKIP_REPEATS=1`. A query that finds
   a different passage in that note still returns it.
@@ -142,6 +181,17 @@ migration remain library-only through `SqliteStore`.
 
 ### Fixed
 
+- Curation supersede references are bound to each note's vault-relative path
+  frozen at plan start. An earlier link or rezone that reassigns a bare
+  duplicate-stem key to another note no longer retargets a later supersede
+  (the gate and apply use the same plan-start identities); a move of the
+  referenced note itself is followed. `apply_plan` called directly uses the
+  initial index as its frozen binding.
+- Paths written into `superseded_by` or `supersedes` (both source and
+  replacement) are rejected before any write when they contain control
+  characters or line breaks, so an injected CR/LF can never break the header.
+  The gate drops the op with a clear reason and apply reports the error with
+  both notes byte-identical.
 - One damaged note header no longer stops every search of the vault. A number
   with more digits than Python reads, or lists nested more than 32 deep, stay
   text; a header indented past the recursion limit gives no metadata.

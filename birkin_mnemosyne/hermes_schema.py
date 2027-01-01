@@ -84,7 +84,8 @@ def tool_schemas() -> list[dict[str, Json]]:
             "description": (
                 "Recall local notes by multilingual lexical keywords. Matching is lexical; "
                 "optional synonyms, keywords, related and note_line widen the query at "
-                "search time and never change stored notes."
+                "search time and never change stored notes. Notes carrying superseded_by "
+                "state are excluded unless include_superseded is true."
             ),
             "parameters": {
                 "type": "object",
@@ -131,6 +132,15 @@ def tool_schemas() -> list[dict[str, Json]]:
                             "fit is skipped, later smaller hits may still fit, and if none "
                             "fits the top hit is returned whole with over_budget=true. "
                             "Omitted or null returns the unchanged unbudgeted shape."
+                        ),
+                    },
+                    "include_superseded": {
+                        "type": "boolean",
+                        "default": False,
+                        "description": (
+                            "False (default) excludes notes whose frontmatter declares a "
+                            "valid superseded_by path; true includes them tagged with "
+                            "status='superseded', superseded_by and superseded_at."
                         ),
                     },
                 },

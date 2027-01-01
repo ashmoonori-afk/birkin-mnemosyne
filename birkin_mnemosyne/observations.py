@@ -94,7 +94,8 @@ empty tags and labels, and provenance frontmatter rendered by
 :func:`birkin_mnemosyne.evidence.format_provenance` through
 :func:`birkin_mnemosyne.memory.compose_observation_note`. Raw notes are never
 edited, archived, deleted or superseded. Conflicts between raw notes are left
-intact; resolving them is deferred to the supersession work.
+intact; resolving them is handled separately by the P1a curation supersession
+feature, never by this generator.
 
 ``apply=False`` is a pure preview: it writes no notes, journals, lock files,
 index caches or dynamics files (it uses :class:`ReadOnlyMnemosyne`). ``apply``

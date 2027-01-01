@@ -14,6 +14,7 @@ from typing import Final, Literal, TypeAlias
 
 from birkin_mnemosyne.evidence import provenance_fields_from_text
 from birkin_mnemosyne.frontmatter import parse
+from birkin_mnemosyne import supersession
 from birkin_mnemosyne.handoff_records import HandoffError, HandoffReceipt
 from birkin_mnemosyne.handoff_session import HandoffSession
 from birkin_mnemosyne.handoff_transcript import JsonValue as Json
@@ -59,6 +60,9 @@ class ToolResponse(MutationResult, total=False):
     polarity: str
     created: bool | str   # remember: a new note was made; get_note: its date
     updated: str
+    status: str
+    superseded_by: str | None
+    superseded_at: str | None
     labels: list[str]
     tags: list[str]
     links: list[str]
@@ -448,12 +452,14 @@ class VaultProvider:
 
     def _recall(self, memory: VaultMemory, query: str, *, limit: int,
                 labels: tuple[str, ...] | None = None,
-                expansions: dict[str, Json] | None = None) -> list[dict[str, Json]]:
+                expansions: dict[str, Json] | None = None,
+                include_superseded: bool = False) -> list[dict[str, Json]]:
         """Ranked hits plus the dates, type and path the host can reason about."""
         # Refresh first: a stem can change owner, and a hit must keep its own path.
         entries = memory.dex.entries()
         results = memory.search(
-            query, limit=limit, labels=labels, expansions=expansions)
+            query, limit=limit, labels=labels, expansions=expansions,
+            include_superseded=include_superseded)
         enriched: list[dict[str, Json]] = []
         for hit in results:
             key = hit["title"]
@@ -472,11 +478,14 @@ class VaultProvider:
     def _search(self, memory: VaultMemory, args: ToolArguments) -> ToolResponse:
         if set(args) - {
             "query", "limit", "labels", "synonyms", "keywords", "related", "note_line",
-            "max_tokens",
+            "max_tokens", "include_superseded",
         }:
             raise InvalidArgument("arguments", "unknown search field")
         query = _text(args.get("query"), "query", 500)
         labels = _labels(args.get("labels"))
+        include_superseded = args.get("include_superseded", False)
+        if not isinstance(include_superseded, bool):
+            raise InvalidArgument("include_superseded", "must be a boolean")
         expansions = {tier: value for tier, value in (
             ("synonyms", _expansion_terms(args.get("synonyms"), "synonyms")),
             ("keywords", _expansion_terms(args.get("keywords"), "keywords")),
@@ -499,7 +508,8 @@ class VaultProvider:
             case int() as count if 1 <= count <= 20:
                 results = self._recall(
                     memory, query, limit=count, labels=labels,
-                    expansions=expansions or None)
+                    expansions=expansions or None,
+                    include_superseded=include_superseded)
             case _:
                 raise InvalidArgument("limit", "must be an integer from 1 to 20")
         if max_tokens is not None:
@@ -590,6 +600,7 @@ class VaultProvider:
             "links": entry["links"] if entry is not None else fields.get("links") or [],
             "sources": fields.get("sources") or [],
             "expires_at": fields.get("expires_at"),
+            **supersession.state_fields_from_text(note),
             **provenance_fields_from_text(note),
         }
 

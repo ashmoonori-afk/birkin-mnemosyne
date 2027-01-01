@@ -22,6 +22,7 @@ from birkin_mnemosyne import (
     Consolidation,
     EvidenceError,
     VaultMemory,
+    curation,
     frontmatter,
     read_provenance,
     validate_provenance,
@@ -1544,6 +1545,43 @@ def test_observation_undo_refuses_tampered_or_missing_journal_kind(tmp_path):
     assert not created.exists()
     with pytest.raises(ReviewError, match="not found or unreadable"):
         undo_observation_transaction(tmp_path, "f" * 32)
+
+
+def test_observation_undo_refuses_curation_supersede_and_catalog_hides_stale(tmp_path):
+    old = _write(tmp_path / "knowledge/old-region.md", _note_text(
+        "Old region", "Old region body sharedtoken."))
+    new = _write(tmp_path / "knowledge/new-region.md", _note_text(
+        "New region", "New region body sharedtoken."))
+    old_before, new_before = old.read_bytes(), new.read_bytes()
+    out = curation.evaluate_plan(
+        tmp_path, {"plan_version": 1, "summary": "supersede test", "ops": [
+            {"op": "supersede", "stale": "old-region", "by": "new-region"}]},
+        apply=True, provider="test", now=NOW)
+    assert len(out.effected) == 1
+    tx = out.effected[0]["transaction_id"]
+    assert len(tx) == 32
+    meta, _, _ = _note_meta(old)
+    assert meta["superseded_by"] == "knowledge/new-region.md"
+    post_old, post_new = old.read_bytes(), new.read_bytes()
+    assert post_old != old_before
+    # P1a state hides the stale note from the raw evidence catalog while the
+    # replacement remains a valid active raw source.
+    catalog = mechanical_observation_catalog(tmp_path, now=NOW)
+    sources = {note["source"] for note in catalog["notes"]}
+    assert "knowledge/old-region.md" not in sources
+    assert "knowledge/new-region.md" in sources
+    # The observation helper refuses the ordinary curation-supersede journal
+    # before any restoration; both post-curation notes and journal stay intact.
+    before = _tree(tmp_path)
+    with pytest.raises(ReviewError, match="not an observation creation"):
+        undo_observation_transaction(tmp_path, tx)
+    assert _tree(tmp_path) == before
+    assert old.read_bytes() == post_old and new.read_bytes() == post_new
+    # Ordinary review/curation undo still restores both notes byte-exact.
+    restored = Consolidation(tmp_path).undo(tx)
+    assert restored.state == "undone"
+    assert old.read_bytes() == old_before
+    assert new.read_bytes() == new_before
 
 
 def test_undo_refuses_any_post_edited_created_file_without_partial_removal(tmp_path):
