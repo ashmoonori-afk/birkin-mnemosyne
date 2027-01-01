@@ -33,6 +33,16 @@ creation is allowed.
   The search cache is rebuildable.
 - Forget, review and curation archive through the checked journal; they never
   delete notes. Preview is the default and the safety gate stays in the core.
+- Supersession is additive frontmatter state (`superseded_by` holds the
+  replacement's vault-relative POSIX path, `superseded_at` a UTC timestamp),
+  never deletion or automatic archiving. Applied supersedes journal both exact
+  note images in one review transaction and are byte-exact reversible; legacy
+  text-only markers are not state. Ordinary recall excludes superseded notes
+  by default without rescoring remaining hits; complete INDEX and handoff
+  bundles stay untouched. Plan references freeze to notes' vault-relative
+  paths at plan start (an ambiguous bare stem cannot be retargeted by an
+  earlier link/rezone), and paths with control characters or line breaks are
+  never written into frontmatter.
 - INDEX routing is additive and idempotent. Writes do not remove routes or
   automatically reroute a note, and complete startup reads are never silently
   truncated.

@@ -95,8 +95,10 @@ Since 0.9.1 there is also a read-only `mnemosyne doctor` health report, and
 `mnemosyne search` accepts repeatable `--synonym`, `--keyword` and `--related`
 flags plus `--note-line`.
 `doctor` reports note counts, INDEX routes, capacity and stale notes as JSON
-and exits 1 when an enabled INDEX has orphans, dangling routes or integrity
-errors, or a capacity budget is exceeded. The search flags use the same
+and includes a read-only `supersession` section (count, legacy-marker count
+and integrity issues). It exits 1 when an enabled INDEX has orphans, dangling
+routes or integrity errors, or a capacity budget or supersession integrity
+issue is present. The search flags use the same
 optional widening described under
 [Widen a query at search time](#widen-a-query-at-search-time-optional).
 
@@ -1002,6 +1004,85 @@ keeps its provenance block verbatim. Provenance is not tokenized and does not
 alter ranking, and reading a note never adds writes beyond the existing
 behavior.
 
+## Supersession state (first-class, reversible, zero model)
+
+Curation `supersede` marks a stale note as replaced without deleting or
+archiving either note. On the stale note the executor adds frontmatter:
+
+```yaml
+superseded_by: "infrastructure/server-region-update.md"
+superseded_at: "2026-12-29T09:00:00+00:00"
+```
+
+`superseded_by` is the replacement's **vault-relative POSIX path** (for
+example `infrastructure/server-region-update.md`): paths stay unambiguous when
+titles or note keys collide (#116). `superseded_at` is a UTC ISO-8601
+timestamp. The replacement optionally records an additive inline
+`supersedes` list of stale vault-relative paths; an existing single-line list
+or scalar is merged, while an exotic or multiline existing value is left
+byte-for-byte untouched. The human-readable `> Superseded by [[Title]]`
+marker and the reciprocal `## Related` link remain for grep and history, but
+**only frontmatter is state**: a legacy text-only marker is not supersession
+state and does not hide a note.
+
+Frontmatter edits splice whole header lines and keep every byte outside the
+addition: BOM, line endings, comments, unknown fields and the body. A note
+without frontmatter receives a minimal header. An unclosed, duplicate-key,
+anchor-ambiguous or structurally unreadable header is refused with a clear
+error, and neither note is changed.
+
+The curation gate drops a self-supersede, any supersede of a note that already
+has a `superseded_by` key (duplicate or conflicting; history is never
+overwritten), an archived source or replacement, and any cycle along
+`superseded_by` chains. Chains `A -> B -> C` are allowed, including pointing a
+note at a replacement that is already superseded. `apply_plan` rechecks the
+same invariants against current note state. Each applied supersede is one
+`.mnemosyne-reviews` transaction containing both affected notes' original and
+new byte images and hashes; its `effected` record carries `transaction_id`.
+Undo through the existing surface (`mnemosyne undo --transaction`,
+`memory_review_undo(transaction_id, confirm=true)` or `Consolidation.undo`)
+restores both files byte-exact and refuses if either post-image was edited.
+Several supersede operations in one plan are separate transactions and are
+undone separately. Rezone, link and archive keep their existing behavior.
+Plan references are frozen to each note's vault-relative path at plan start:
+an earlier link or rezone that reassigns a bare duplicate-stem key to another
+note never retargets a later supersede, while a move of that same referenced
+note (rezone) is followed to its new path. Paths written into `superseded_by`
+or `supersedes` are refused with a clear error when they contain control
+characters or line breaks, before either file is touched.
+
+Ordinary recall excludes notes with a valid (non-empty string)
+`superseded_by`: Python `Mnemosyne.search` / `VaultMemory.search`, MCP
+`memory_search`, Hermes `birkin_memory_search`, CLI
+`mnemosyne search` and the legacy ranked prefetch all default to exclusion.
+Pass `include_superseded=True` in Python, `include_superseded: true` over MCP
+or Hermes, or `--include-superseded` on the CLI to include them. Filtering
+happens before the candidate cut and without rescoring or reordering the
+remaining notes: active hits keep their exact existing payload, score and
+relative order. Included superseded hits add `status: "superseded"`,
+`superseded_by` and `superseded_at`; active hits gain no `status` field.
+`memory_get_note`, `mnemosyne show` and Hermes get-note always report
+`status` (`"active"` or `"superseded"`), `superseded_by` and
+`superseded_at`. Lists still show non-archived superseded notes for
+inspection and declare those fields only on superseded entries. `render()`
+omits superseded notes from the always-loaded digest like archived notes.
+Expiry and archive visibility are unchanged.
+
+The index cache schema is version 6; older caches rebuild. SQLite recall reads
+the same state from the stored note bytes (including `migrate`) and accepts
+`include_superseded`. Complete INDEX and handoff prefetch bundles are never
+stripped: INDEX authors should route current notes, not superseded ones.
+`mnemosyne doctor` adds `supersession` (`superseded`, `legacy_markers`, `ok`,
+`issues`) and `notes.superseded`; issues are `broken_target`,
+`target_archived`, `cycle`, `duplicate_key` and `malformed_reference`, and an
+integrity issue makes `ok` false and adds warnings. Legacy text-only markers
+are counted, never treated as metadata.
+
+This is phase P1a: `superseded_at` is recorded, but `as_of`/`valid_from`/
+`valid_until` point-in-time queries and automatic pointer updates when a
+replacement is moved or archived belong to P1b. Hand-edited `superseded_by`
+values are read as declared state; doctor reports dangling or cyclic ones.
+
 ## Scoped session handoffs (0.7.0)
 
 Capture work, decisions, open items, open questions, next step and links without
@@ -1447,6 +1528,14 @@ executor's clamp limits each call, so repeated calls can archive more (archives
 stay reversible). Path containment and slug lookup also protect the
 lower-level file operations.
 
+An applied `supersede` now records first-class state as described under
+[Supersession state](#supersession-state-first-class-reversible-zero-model):
+it writes `superseded_by` (the replacement's vault-relative path) and
+`superseded_at`, keeps the readable marker and reciprocal link, hides the
+stale note from ordinary recall, and journals both notes for byte-exact undo.
+Self, duplicate/conflicting, archived-target and cyclic supersedes are dropped
+or refused without writing. Chains such as `A -> B -> C` are allowed.
+
 ```python
 from pathlib import Path
 
@@ -1577,19 +1666,19 @@ Orca-specific MCP file.
 
 | tool | what it does | safe default |
 |---|---|---|
-| `memory_search` | BM25 + decay + zone ranked hits with snippets; optional `labels` (AND) require every label before ranking; `synonyms` / `keywords` / `related` / `note_line` widen the query | read-only |
-| `memory_get_note` | full note with its `version`; counts as a use | — |
-| `memory_list` | notes by zone, paginated; optional `labels` (AND) filter before pagination, `label_counts` cover the full eligible set | read-only |
+| `memory_search` | BM25 + decay + zone ranked hits with snippets; optional `labels` (AND) require every label before ranking; `synonyms` / `keywords` / `related` / `note_line` widen the query; `include_superseded=true` includes stale notes tagged `status: "superseded"` (default excludes them) | read-only |
+| `memory_get_note` | full note with its `version` and `status`/`superseded_by`/`superseded_at`; counts as a use | — |
+| `memory_list` | notes by zone, paginated; optional `labels` (AND) filter before pagination, `label_counts` cover the full eligible set; superseded entries carry declared state fields | read-only |
 | `memory_entity_cards` | derived entity/peer cards only for entities named by `task` or explicit `entities`; declared vs inferred facts, max 40 per card | read-only |
 | `memory_remember` | write a note: `mode="create"` / `"append"` / `"replace"`; optional `labels` (`None` keeps/infers, `[]` clears) | `create` never overwrites; `replace` needs `expected_version` |
 | `memory_related` | mechanical link candidates for a note | read-only |
 | `memory_forget` | move a note to `_archive` through the curation gate | dry run unless `confirm=true`; never deletes |
 | `memory_restore` | move a note back out of `_archive` | — |
 | `memory_curation_catalog` | structured catalog for writing a CurationPlan | read-only |
-| `memory_curate` | run a CurationPlan/1 through the deterministic gate | dry run unless `apply=true` |
+| `memory_curate` | run a CurationPlan/1 through the deterministic gate; applied supersedes write metadata and journal both notes, returning `transaction_id` in `effected` | dry run unless `apply=true` |
 | `memory_review_questions` | list possible duplicate, overlapping or conflicting note pairs as questions for the user | read-only |
 | `memory_review_apply` | apply one explicit user answer to a review question (`drop-*` archives a note, `merge` writes the approved body); journals both original byte images | dry run unless `confirm=true` |
-| `memory_review_undo` | restore the byte-exact originals of a review transaction if every post-image is unchanged | dry run unless `confirm=true` |
+| `memory_review_undo` | restore the byte-exact originals of a review or curation-supersede transaction if every post-image is unchanged; refuses if either note was edited | dry run unless `confirm=true` |
 | `memory_identity_read` | read SOUL/AGENTS-style Markdown under the identity root as a catalog, ranked sections, one section, or the full file | read-only |
 | `memory_kibitzer_candidates` | ranked live note candidates for a query, with short excerpts; archive, system and expired notes are skipped | read-only |
 | `memory_startup_read` | read startup files (and the local files they MUST READ) under the identity root completely, with coverage checks | read-only |
@@ -1835,8 +1924,9 @@ and returns the same `results` fields as MCP `memory_search`:
 
 The snippet is taken from the stored note text and the query terms. Like the
 other terminal reads, `store search` records no access. The CLI exposes only
-the query and limit; `--zone`, `--include-archive`, labels and query
-expansions remain available through `SqliteStore.recall` or
+the query and limit; `--zone`, `--include-archive`, labels, query expansions
+and `include_superseded` (state read from each stored note's frontmatter)
+remain available through `SqliteStore.recall` or
 `ReadOnlySqliteStore.recall` in the library. The store's semantic leg is not
 implemented.
 
