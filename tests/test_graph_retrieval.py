@@ -180,6 +180,10 @@ def test_expand_graph_skips_unresolved_self_superseded_and_disallowed():
     # A seed list with no allowed/active note produces nothing.
     assert gr.expand_graph(entries, [("old", 1.0)], resolve=_resolver(entries),
                            allowed=lambda _slug: True) == []
+    with_superseded = gr.expand_graph(
+        entries, [("seed", 1.0)], resolve=_resolver(entries),
+        allowed=lambda slug: slug != "secret", include_superseded=True)
+    assert {h.slug for h in with_superseded} == {"old", "visible"}
 
 
 # ---------------- search integration -------------------------------------------
@@ -291,6 +295,53 @@ def test_graph_visibility_honors_zone_archive_expiry_labels_superseded(
         for hit in hits:
             assert hit["retrieval"]["graph_score"] is None or (
                 hit["slug"] != "seed")
+
+
+def test_graph_respects_superseded_default_and_includes_on_request(tmp_path):
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    _raw_note(vault, "seed", "quokka habitat", links=("old",))
+    _raw_note(vault, "old", "wombat burrow",
+              extra_lines=("superseded_by: knowledge/seed.md",))
+    eng = _engine(vault)
+    assert [h["slug"] for h in eng.search("quokka")] == ["seed"]
+    assert [h["slug"] for h in eng.search("quokka", graph=True)] == ["seed"]
+
+    wide = eng.search("quokka", graph=True, include_superseded=True)
+    by_slug = {h["slug"]: h for h in wide}
+    assert set(by_slug) == {"seed", "old"}
+    assert "status" not in by_slug["seed"]
+    stale = by_slug["old"]
+    assert stale["status"] == "superseded"
+    assert stale["superseded_by"] == "knowledge/seed.md"
+    assert stale["superseded_at"] is None
+    assert stale["retrieval"]["lexical_rank"] is None
+    assert stale["retrieval"]["graph_rank"] == 1
+    assert stale["retrieval"]["graph_hops"] == 1
+    assert stale["retrieval"]["graph_from"] == "seed"
+    assert stale["score"] > 0
+
+
+def test_superseded_seed_contributes_no_graph_results_unless_included(tmp_path):
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    _raw_note(vault, "old", "quokka habitat", links=("other",),
+              extra_lines=("superseded_by: knowledge/new.md",))
+    _raw_note(vault, "other", "tapir den")
+    _raw_note(vault, "new", "unrelated replacement")
+    eng = _engine(vault)
+    assert eng.search("quokka") == []
+    assert eng.search("quokka", graph=True) == []
+
+    included = eng.search("quokka", graph=True, include_superseded=True)
+    by_slug = {h["slug"]: h for h in included}
+    assert set(by_slug) == {"old", "other"}
+    assert by_slug["old"]["status"] == "superseded"
+    assert by_slug["old"]["retrieval"]["lexical_rank"] == 1
+    assert by_slug["other"]["retrieval"]["lexical_rank"] is None
+    assert by_slug["other"]["retrieval"]["graph_rank"] == 1
+    assert by_slug["other"]["retrieval"]["graph_from"] == "old"
+    assert "status" not in by_slug["other"]
 
 
 def test_graph_uses_manual_over_marked_auto_and_legacy_counts_as_manual(
@@ -702,6 +753,92 @@ def test_cli_search_graph_flag_is_opt_in_and_prints_retrieval(tmp_path):
     assert [hit["slug"] for hit in wide_results] == ["seed", "neighbor"]
     assert wide_results[1]["retrieval"]["graph_rank"] == 1
     assert wide_results[1]["retrieval"]["graph_from"] == "seed"
+
+
+def _superseded_linked_vault(vault: Path) -> Path:
+    vault.mkdir(parents=True, exist_ok=True)
+    _raw_note(vault, "seed", "quokka habitat", links=("neighbor", "old"))
+    _raw_note(vault, "neighbor", "wombat burrow")
+    _raw_note(vault, "old", "wombat burrow",
+              extra_lines=("superseded_by: knowledge/seed.md",))
+    return vault
+
+
+def test_mcp_hermes_cli_combine_graph_and_include_superseded(tmp_path):
+    mcp = pytest.importorskip("mcp")
+    from test_cli_vault_resolution import run_cli
+    from birkin_mnemosyne._mcp_app import create_server
+
+    mcp_vault = _superseded_linked_vault(tmp_path / "mcp_vault")
+
+    async def run_mcp(**arguments):
+        async with mcp.Client(create_server(mcp_vault)) as client:
+            return await client.call_tool(
+                "memory_search", {"query": "quokka", **arguments})
+
+    default_graph = asyncio.run(run_mcp(graph=True))
+    assert not default_graph.is_error, default_graph.content
+    assert [hit["slug"] for hit in
+            default_graph.structured_content["results"]] == [
+                "seed", "neighbor"]
+    both = asyncio.run(run_mcp(graph=True, include_superseded=True))
+    assert not both.is_error, both.content
+    by_slug = {hit["slug"]: hit for hit in
+               both.structured_content["results"]}
+    assert set(by_slug) == {"seed", "neighbor", "old"}
+    assert by_slug["old"]["status"] == "superseded"
+    assert by_slug["old"]["superseded_by"] == "knowledge/seed.md"
+    assert by_slug["old"]["retrieval"]["graph_rank"] is not None
+    assert by_slug["old"]["retrieval"]["graph_from"] == "seed"
+    assert "status" not in by_slug["neighbor"]
+    assert by_slug["neighbor"]["retrieval"]["graph_rank"] is not None
+
+    module = _hermes_provider_module()
+    provider = module.VaultProvider()
+    provider.initialize("session", hermes_home=str(tmp_path / "home"))
+    try:
+        hermes_vault = tmp_path / "home" / "birkin-mnemosyne" / "vault"
+        _superseded_linked_vault(hermes_vault)
+
+        def call(**arguments):
+            return json.loads(provider.handle_tool_call(
+                "birkin_memory_search", {"query": "quokka", **arguments}))
+
+        default = call(graph=True)
+        assert default["success"]
+        assert [hit["slug"] for hit in default["results"]] == [
+            "seed", "neighbor"]
+        hermes_both = call(graph=True, include_superseded=True)
+        assert hermes_both["success"]
+        hermes_by_slug = {hit["slug"]: hit
+                          for hit in hermes_both["results"]}
+        assert set(hermes_by_slug) == {"seed", "neighbor", "old"}
+        assert hermes_by_slug["old"]["status"] == "superseded"
+        assert hermes_by_slug["old"]["superseded_by"] == (
+            "knowledge/seed.md")
+        assert hermes_by_slug["old"]["retrieval"]["graph_rank"] is not None
+        invalid = call(graph=True, include_superseded="yes")
+        assert not invalid["success"]
+        assert "include_superseded" in invalid["error"]
+    finally:
+        provider.shutdown()
+
+    cli_vault = _superseded_linked_vault(tmp_path / "cli_vault")
+    cli_default = run_cli("search", "quokka", "--graph", "--vault",
+                          str(cli_vault), cwd=tmp_path)
+    assert cli_default.returncode == 0, cli_default.stderr
+    assert [hit["slug"] for hit in
+            json.loads(cli_default.stdout)["results"]] == ["seed", "neighbor"]
+    cli_both = run_cli("search", "quokka", "--graph",
+                       "--include-superseded", "--vault", str(cli_vault),
+                       cwd=tmp_path)
+    assert cli_both.returncode == 0, cli_both.stderr
+    cli_by_slug = {hit["slug"]: hit
+                   for hit in json.loads(cli_both.stdout)["results"]}
+    assert set(cli_by_slug) == {"seed", "neighbor", "old"}
+    assert cli_by_slug["old"]["status"] == "superseded"
+    assert cli_by_slug["old"]["superseded_by"] == "knowledge/seed.md"
+    assert cli_by_slug["old"]["retrieval"]["graph_rank"] is not None
 
 
 def test_retrieval_benchmark_exposes_graph_engine_without_changing_default():

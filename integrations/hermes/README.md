@@ -74,9 +74,15 @@ primary agent context.
   Optional `graph=true` (strict boolean, default `false`) adds deterministic
   wiki-link expansion from the top lexical seeds; hits then add a `retrieval`
   explanation. See [Optional wiki-link graph expansion](#optional-wiki-link-graph-expansion).
+  Optional `include_superseded` (boolean, default `false`) includes notes
+  carrying `superseded_by` state; by default ordinary recall excludes them.
+  Included stale hits carry `status: "superseded"`, `superseded_by` and
+  `superseded_at`; active hits keep their existing payload. Legacy ranked
+  prefetch uses the default exclusion.
 - `birkin_memory_get_note`: read the full body of a selected `title` and its
   current `version`, zone, type, polarity, labels, dates, tags, links, sources
-  and expiry, plus `basis`, `evidence`, `proof_count`, `generated_by`,
+  and expiry, plus `status` (`"active"` or `"superseded"`), `superseded_by`,
+  `superseded_at`, `basis`, `evidence`, `proof_count`, `generated_by`,
   `generated_at` and `provenance_valid`.
 - `birkin_memory_index`: read the resident INDEX or expand a complete `topic`
   copied from its topic map.
@@ -283,9 +289,11 @@ candidate caps (32, 64 and 64), hop decay 0.5 and deterministic tie-breaks
 keep the expansion bounded. The graph ranking is fused by reciprocal-rank
 fusion at `GRAPH_WEIGHT=0.5` beside lexical 1.0 and the optional semantic
 vote; full lexical matches keep their pin and order ahead of graph-only
-neighbours. `zone`, `include_archive`, expiry, `labels` and declared
-`superseded_by` filters are honored. Recall budgets pack the complete hit, so
-`retrieval` counts toward `max_tokens` when both options are on.
+neighbours. `zone`, `include_archive`, expiry, `labels` and the default
+supersession exclusion are honored. Superseded notes become graph seeds or
+graph-only neighbours only with `include_superseded=true`; included ones
+carry status fields alongside `retrieval`. Recall budgets pack the complete
+hit, so `retrieval` counts toward `max_tokens` when both options are on.
 
 The marker remains in the Markdown file and in full note reads as link
 provenance, but it is excluded from `scoring_text`, indexed terms, document
@@ -410,6 +418,30 @@ Returned fields, flat and identical by name to the MCP and CLI read surfaces:
 replacing a hand-written note keeps its provenance block verbatim. See the
 [main README provenance section](../../README.md#evidence-and-provenance-metadata-contract-only-zero-model)
 for the full schema rules and indentation the frontmatter parser expects.
+
+## Supersession state
+
+Curation `supersede` writes `superseded_by` (the replacement's vault-relative
+POSIX path) and `superseded_at` (UTC ISO-8601) in the stale note's frontmatter,
+keeps the readable `> Superseded by [[Title]]` marker, and optionally adds an
+additive `supersedes` list to the replacement. A legacy text-only marker is
+not state and does not hide a note. See the
+[main README supersession section](../../README.md#supersession-state-first-class-reversible-zero-model)
+for apply, gate, journal/undo and doctor details.
+
+- `birkin_memory_search` accepts `include_superseded`, a JSON boolean
+  (default `false`); non-booleans return `success: false` with an
+  `include_superseded` error before any lookup. By default notes with a valid
+  `superseded_by` are excluded from ordinary recall and from ranked prefetch.
+  Included superseded hits add `status`, `superseded_by` and `superseded_at`;
+  active hits gain no `status` field. Remaining hits keep their scores/order.
+- `birkin_memory_get_note` always reports `status` (`"active"` or
+  `"superseded"`), `superseded_by` and `superseded_at` (`null` when active).
+- A complete INDEX or handoff prefetch bundle is never stripped; INDEX
+  authors should route current notes rather than superseded ones.
+  Graph expansion follows the same default exclusion: superseded notes are
+  not graph seeds or graph-only neighbours unless `include_superseded=true`,
+  and included hits keep both status and `retrieval` fields.
 
 ## Session handoffs
 

@@ -53,8 +53,7 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
-from . import frontmatter
-from . import graph_retrieval
+from . import frontmatter, graph_retrieval, supersession
 from .graph_retrieval import (AUTO_LINK_MARKER as AUTO_LINK_MARKER,
                               AUTO_LINK_RE as AUTO_LINK_RE,
                               GRAPH_AUTO_WEIGHT as GRAPH_AUTO_WEIGHT,
@@ -97,7 +96,7 @@ STALE_EFF, STALE_DAYS = 0.1, 90       # hermes curator archive tier
 MAX_ZONES = 24
 RELATED_LIMIT = 5                     # A-MEM: keep top-k small
 RELATED_QUERY_TERMS = 12
-INDEX_VERSION = 6                     # 2-3: Unicode tokenizer, stems; 4: zlib; 5: labels; 6: auto_links
+INDEX_VERSION = 7                     # 2-3: Unicode tokenizer, stems; 4: zlib; 5: labels; 6: supersession; 7: auto_links after 6 supersession
 SCRIPT_BONUS = 0.5                    # per extra query script a note matches
 STEM_PREFIX, STEM_MIN, STEM_MARK = 5, 6, "~"   # truncation stem of long words
 INDEX_SAVE_INTERVAL = 2.0              # single-note changes save the index at most this often (s)
@@ -487,6 +486,7 @@ def _entry_from_bytes(raw: bytes, rel: str, mtime: float,
         if line and not line.startswith("#"):
             summary = line[:120]
             break
+    superseded_by, superseded_at = supersession.state_from_meta(meta)
     return {
         "title": title, "rel": rel, "zone": zone,
         "type": str(meta.get("type", "topic")),
@@ -499,9 +499,9 @@ def _entry_from_bytes(raw: bytes, rel: str, mtime: float,
         "polarity": str(meta.get("polarity") or "positive"),
         "expires_at": (str(meta["expires_at"])
                        if meta.get("expires_at") else None),
-        "superseded_by": (str(meta["superseded_by"])
-                          if meta.get("superseded_by") else None),
         "summary": summary,
+        "superseded_by": superseded_by,
+        "superseded_at": superseded_at,
         "mtime": mtime, "size": size,
         "doclen": _doc_length(terms), "terms": terms,
     }
@@ -1155,6 +1155,7 @@ class Mnemosyne:
                now: datetime | None = None,
                expansions: Mapping[str, Any] | None = None,
                labels: Iterable[str] | None = None,
+               include_superseded: bool = False,
                graph: bool = False
                ) -> list[dict[str, Any]]:
         """BM25 × (1 + W_DYN·eff/cap + W_ZONE·zone priority), index-only.
@@ -1186,6 +1187,13 @@ class Mnemosyne:
         never broadens into an unfiltered search. ``None`` or an empty
         request leaves scoring and ordering untouched.
 
+        Ordinary recall excludes notes whose frontmatter declares a valid
+        ``superseded_by`` path; ``include_superseded=True`` returns them tagged
+        with status/superseded_by/superseded_at. Scores are computed over the
+        full corpus as before and the exclusion happens only when forming the
+        candidate pool, so every remaining note keeps the same score and
+        relative order it had without filtering. Active hits are unchanged.
+
         ``graph=True`` adds the deterministic wiki-link expansion arm (see
         :mod:`birkin_mnemosyne.graph_retrieval`): the top lexical seeds are
         followed through outgoing and incoming links of active, visible,
@@ -1201,9 +1209,18 @@ class Mnemosyne:
         requested each hit carries ``retrieval`` with ``lexical_rank``,
         ``graph_rank``, ``graph_score``, ``graph_hops`` and ``graph_from``.
         The graph never bypasses zone/archive, expiry, label eligibility or
-        a declared ``superseded_by`` and never writes to the vault."""
+        the default supersession exclusion; with ``include_superseded=True``
+        superseded notes may also seed and be reached as graph neighbours
+        (still carrying their status fields). It never writes to the vault."""
         if type(graph) is not bool:
             raise ValueError("graph must be a boolean")
+        # Supersession: notes whose frontmatter declares a valid
+        # ``superseded_by`` path are historical state.  Ordinary recall
+        # excludes them; ``include_superseded=True`` returns them tagged with
+        # status/superseded_by/superseded_at.  Scores are computed over the
+        # full corpus as before and the exclusion happens only when forming
+        # the candidate pool, so every remaining note keeps the same score and
+        # relative order it had without filtering.  Active hits are unchanged.
         # A malformed label request is rejected before refresh or any other
         # index/cache lookup, so a refused search has no side effects; an
         # empty request normalises to no restriction and leaves ranking
@@ -1276,7 +1293,8 @@ class Mnemosyne:
                 return graph_retrieval.entry_is_active(notes[s])
 
             def graph_allowed(s: str) -> bool:
-                return visible(s) and eligible(s) and active(s)
+                return (visible(s) and eligible(s)
+                        and (include_superseded or active(s)))
 
             def lexical_order(lexical: dict[str, float]
                               ) -> list[tuple[str, float]]:
@@ -1303,7 +1321,8 @@ class Mnemosyne:
                 if cached is None:
                     cached = graph_retrieval.expand_graph(
                         notes, bm_list, resolve=self._key,
-                        allowed=graph_allowed)
+                        allowed=graph_allowed,
+                        include_superseded=include_superseded)
                     graph_cache[key] = cached
                 return cached
 
@@ -1385,7 +1404,11 @@ class Mnemosyne:
             pinned = frozenset(s for s in full if visible(s) and eligible(s))
             unranked = len(bm_order) + 1
             # fused ties (a note first in one leg only) go to BM25's pick
-            pool = {s: v for s, v in base.items() if eligible(s)}
+            def included(s: str) -> bool:
+                return include_superseded or not supersession.is_superseded(notes[s])
+
+            pool = {s: v for s, v in base.items()
+                    if eligible(s) and included(s)}
             cands = sorted(pool.items(), key=lambda kv: (
                 kv[0] not in pinned, -kv[1],
                 bm_order.get(kv[0], unranked)))[:CAND]
@@ -1413,6 +1436,7 @@ class Mnemosyne:
                         "graph_from": (graph_hit.seed
                                        if graph_hit is not None else None),
                     }
+                hit.update(supersession.declared_state_fields(e))
                 hits.append(hit)
             hits.sort(key=lambda h: (h["slug"] in pinned, h["score"],
                                      -bm_order.get(h["slug"], unranked),

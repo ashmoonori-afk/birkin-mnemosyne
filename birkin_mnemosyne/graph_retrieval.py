@@ -69,10 +69,13 @@ def entry_is_active(entry: Mapping[str, Any]) -> bool:
     """False for a note declared superseded (``superseded_by`` present).
 
     The field is optional and opportunistic: entries from a vault without
-    supersession metadata are active.  A non-empty value (any shape) hides
-    the note from graph traversal, never from the existing lexical path.
+    supersession metadata are active.  A non-empty string hides the note
+    from graph traversal by default, matching P1a supersession state; graph
+    traversal can include it only when the caller passes
+    ``include_superseded=True``.
     """
-    return not entry.get("superseded_by")
+    value = entry.get("superseded_by")
+    return not (isinstance(value, str) and bool(value))
 
 
 def build_adjacency(
@@ -80,6 +83,7 @@ def build_adjacency(
     *,
     resolve: Callable[[str], str | None],
     allowed: Callable[[str], bool],
+    include_superseded: bool = False,
 ) -> tuple[dict[str, dict[str, float]], dict[str, dict[str, float]]]:
     """Return ``(out_adj, in_adj)`` over *allowed* active notes.
 
@@ -96,7 +100,7 @@ def build_adjacency(
         if not allowed(source):
             continue
         entry = entries[source]
-        if not entry_is_active(entry):
+        if not include_superseded and not entry_is_active(entry):
             continue
         auto = set(entry.get("auto_links") or ())
         for raw in entry.get("links") or ():
@@ -107,7 +111,7 @@ def build_adjacency(
                 continue
             if not allowed(target):
                 continue
-            if not entry_is_active(entries[target]):
+            if not include_superseded and not entry_is_active(entries[target]):
                 continue
             weight = (GRAPH_AUTO_WEIGHT if raw in auto
                       else GRAPH_MANUAL_WEIGHT)
@@ -158,6 +162,7 @@ def expand_graph(
     *,
     resolve: Callable[[str], str | None],
     allowed: Callable[[str], bool],
+    include_superseded: bool = False,
     seed_limit: int | None = None,
     max_depth: int | None = None,
     max_fanout: int | None = None,
@@ -190,14 +195,17 @@ def expand_graph(
             break
         if slug in seen or slug not in entries:
             continue
-        if not entry_is_active(entries[slug]) or not allowed(slug):
+        if (not include_superseded
+                and not entry_is_active(entries[slug])) or not allowed(slug):
             continue
         seen.add(slug)
         seeds.append(slug)
     if not seeds or max_depth < 1:
         return []
 
-    out_adj, in_adj = build_adjacency(entries, resolve=resolve, allowed=allowed)
+    out_adj, in_adj = build_adjacency(
+        entries, resolve=resolve, allowed=allowed,
+        include_superseded=include_superseded)
 
     # frontier: node, path weight to it, hops taken, seed rank, origin seed,
     # tuple of nodes on that simple path.

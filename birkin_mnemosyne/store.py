@@ -42,7 +42,7 @@ from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 from urllib.parse import parse_qs, quote, urlencode
 
-from . import frontmatter
+from . import frontmatter, supersession
 from . import mnemosyne as _engine
 from .curation import _snapshot
 from .curation_contract import PLAN_VERSION
@@ -233,7 +233,8 @@ class MemoryStore(Protocol):
                include_archive: bool = False,
                expansions: Mapping[str, Any] | None = None,
                labels: Iterable[str] | None = None,
-               now: datetime | None = None) -> list[dict[str, Any]]:
+               now: datetime | None = None,
+               include_superseded: bool = False) -> list[dict[str, Any]]:
         """Ranked hits, exactly as :meth:`Mnemosyne.search` gives them."""
         ...
 
@@ -297,10 +298,12 @@ class FileStore:
                include_archive: bool = False,
                expansions: Mapping[str, Any] | None = None,
                labels: Iterable[str] | None = None,
-               now: datetime | None = None) -> list[dict[str, Any]]:
+               now: datetime | None = None,
+               include_superseded: bool = False) -> list[dict[str, Any]]:
         return self.dex.search(query, limit=limit, zone=zone,
                                include_archive=include_archive, now=now,
-                               expansions=expansions, labels=labels)
+                               expansions=expansions, labels=labels,
+                               include_superseded=include_superseded)
 
     def correct(self, key: str, body: str, *, source: Source | None,
                 expected_version: int | None = None,
@@ -615,8 +618,8 @@ class SqliteStore:
                 terms: dict[str, int] = {}
                 by_id[mid] = terms
                 raw_doc = bytes(doc)
-                text = scoring_text(raw_doc)
-                meta, _ = frontmatter.parse(text)
+                by, at = supersession.state_from_text(
+                    raw_doc.decode("utf-8-sig", errors="replace"))
                 notes[key] = {
                     "title": title, "rel": rel, "zone": zone, "type": kind,
                     "tags": json.loads(tags), "labels": json.loads(labels),
@@ -625,10 +628,9 @@ class SqliteStore:
                     "polarity": polarity, "expires_at": expires_at,
                     "auto_links": _engine.auto_link_targets(
                         provenance_text(raw_doc)),
-                    "superseded_by": (str(meta["superseded_by"])
-                                      if meta.get("superseded_by") else None),
                     "summary": summary, "mtime": changed_ms / 1000.0,
-                    "size": size, "doclen": doclen, "terms": terms}
+                    "size": size, "doclen": doclen, "terms": terms,
+                    "superseded_by": by, "superseded_at": at}
             for mid, term, tf in db.execute(
                     "SELECT memory_id, term, tf FROM terms "
                     "ORDER BY memory_id, ord"):
@@ -795,11 +797,13 @@ class SqliteStore:
                include_archive: bool = False,
                expansions: Mapping[str, Any] | None = None,
                labels: Iterable[str] | None = None,
-               now: datetime | None = None) -> list[dict[str, Any]]:
+               now: datetime | None = None,
+               include_superseded: bool = False) -> list[dict[str, Any]]:
         with self._mutex:
             return self._engine.search(
                 query, limit=limit, zone=zone, include_archive=include_archive,
-                now=now, expansions=expansions, labels=labels)
+                now=now, expansions=expansions, labels=labels,
+                include_superseded=include_superseded)
 
     def correct(self, key: str, body: str, *, source: Source | None,
                 expected_version: int | None = None,
@@ -1121,7 +1125,8 @@ class ReadOnlySqliteStore:
                include_archive: bool = False,
                expansions: Mapping[str, Any] | None = None,
                labels: Iterable[str] | None = None,
-               now: datetime | None = None) -> list[dict[str, Any]]:
+               now: datetime | None = None,
+               include_superseded: bool = False) -> list[dict[str, Any]]:
         """Ranked hits with the same fields as :meth:`SqliteStore.recall`."""
         with self._mutex:
             try:
@@ -1130,7 +1135,8 @@ class ReadOnlySqliteStore:
                     return engine.search(
                         query, limit=limit, zone=zone,
                         include_archive=include_archive, now=now,
-                        expansions=expansions, labels=labels)
+                        expansions=expansions, labels=labels,
+                        include_superseded=include_superseded)
             except sqlite3.Error as exc:
                 raise StoreError(f"{self.path}: cannot read store: "
                                  f"{exc}") from exc

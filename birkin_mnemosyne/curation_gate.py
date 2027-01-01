@@ -4,7 +4,7 @@ import math
 from datetime import datetime, timezone
 from typing import Any
 
-from . import mnemosyne
+from . import mnemosyne, supersession
 from .curation_contract import (
     ARCHIVE_CAP_FRACTION,
     ARCHIVE_CAP_MIN,
@@ -34,10 +34,24 @@ def _is_protected(dex: Mnemosyne, s: str, snap: dict[str, dict]) -> bool:
 
 def validate_clamp(plan: dict[str, Any], dex: Mnemosyne,
                    snap: dict[str, dict],
-                   now: datetime | None = None) -> GateResult:
+                   now: datetime | None = None,
+                   *, bindings: dict[str, str] | None = None) -> GateResult:
     now = now or datetime.now(timezone.utc)
     res = GateResult()
     known = set(snap)
+    indexed = dex.entries()
+    if bindings is None:
+        bindings = supersession.freeze_bindings(indexed)
+    bindings = {str(ref): str(rel) for ref, rel in bindings.items()}
+    initial_by_id = {str(e.get("rel")): e for e in indexed.values()}
+    # Superseded_by edges keyed by the stable plan-start path identity, so an
+    # earlier link/rezone rekeying a duplicate stem cannot retarget an op.
+    edges: dict[str, str | None] = {
+        ident: supersession.state_from_meta(entry)[0] or None
+        for ident, entry in initial_by_id.items()
+    }
+    # Identity -> path after earlier accepted rezone ops of this plan.
+    moved: dict[str, str] = {}
     active = [s for s, e in snap.items()
               if not archived_zone(str(e.get("zone") or ""))]
     raw_archive_cap = (
@@ -82,6 +96,11 @@ def validate_clamp(plan: dict[str, Any], dex: Mnemosyne,
                         res.drop(raw, "rezone needs a real zone")
                     else:
                         res.accepted.append({**raw, "zone": canonical})
+                        ident = bindings.get(str(s))
+                        if ident is not None:
+                            old_rel = moved.get(ident, ident)
+                            basename = old_rel.rsplit("/", 1)[-1]
+                            moved[ident] = f"{canonical}/{basename}"
         elif op == "link":
             a, b = _str_field(raw, "a"), _str_field(raw, "b")
             if a is None or b is None or a not in known or b not in known:
@@ -97,12 +116,47 @@ def validate_clamp(plan: dict[str, Any], dex: Mnemosyne,
                      if key != "auto"})
         elif op == "supersede":
             st, by = _str_field(raw, "stale"), _str_field(raw, "by")
-            if st is None or by is None or st not in known or by not in known:
+            stale_ident = bindings.get(st) if st is not None else None
+            replacement_ident = bindings.get(by) if by is not None else None
+            if (st is None or by is None or st not in indexed
+                    or by not in indexed or stale_ident is None
+                    or replacement_ident is None):
                 res.drop(raw, "unknown slug")
-            elif st == by:
+            elif st == by or stale_ident == replacement_ident:
                 res.drop(raw, "self-supersede")
+            elif st not in known:
+                res.drop(raw, "source note is archived")
+            elif by not in known:
+                res.drop(raw, "replacement note is archived")
             else:
-                res.accepted.append(raw)
+                stale_rel = moved.get(stale_ident, stale_ident)
+                replacement_rel = moved.get(replacement_ident,
+                                            replacement_ident)
+                try:
+                    supersession.validate_reference_path(stale_rel)
+                    supersession.validate_reference_path(replacement_rel)
+                except supersession.SupersessionError as exc:
+                    res.drop(raw, str(exc))
+                else:
+                    # Refuse to overwrite history: an existing superseded_by
+                    # key (valid or malformed) or an earlier accepted op on
+                    # the same source is never replaced, even by the same
+                    # pair.
+                    if (edges.get(stale_ident) is not None
+                            or supersession.state_from_meta(
+                                indexed[st])[0] is not None):
+                        res.drop(raw, "already superseded")
+                    elif supersession.cycle_from(
+                            replacement_ident,
+                            {**edges,
+                             stale_ident: replacement_ident}) is not None:
+                        res.drop(raw, "supersede cycle")
+                    else:
+                        # Simulate this edge for later ops of the same plan.
+                        # A replacement may itself be (or become) superseded:
+                        # chains A->B->C are valid; only a cycle is refused.
+                        edges[stale_ident] = replacement_ident
+                        res.accepted.append(raw)
         elif op == "archive":
             s = _str_field(raw, "slug")
             if s is None or s not in known:
