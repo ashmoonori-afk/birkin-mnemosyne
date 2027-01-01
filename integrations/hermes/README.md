@@ -71,6 +71,9 @@ primary agent context.
   Optional `max_tokens` (strict integer 1-200000 or `null`) budgets
   only the returned hits and adds `budget` metadata only when set; see
   [Optional recall budget](#optional-recall-budget).
+  Optional `graph=true` (strict boolean, default `false`) adds deterministic
+  wiki-link expansion from the top lexical seeds; hits then add a `retrieval`
+  explanation. See [Optional wiki-link graph expansion](#optional-wiki-link-graph-expansion).
   Optional `include_superseded` (boolean, default `false`) includes notes
   carrying `superseded_by` state; by default ordinary recall excludes them.
   Included stale hits carry `status: "superseded"`, `superseded_by` and
@@ -253,6 +256,62 @@ none is silently truncated. Rely on the host spill settings above for
 oversized complete bundles, or call `birkin_memory_search` with `max_tokens`
 for a bounded ranked view.
 
+### Optional wiki-link graph expansion
+
+`birkin_memory_search` accepts `graph` as a strict boolean (default `false`):
+only `true` opts into the deterministic graph arm, while strings, numbers,
+arrays, objects and `null` return `success: false` with a `graph` error before
+any lookup. The JSON schema keeps `additionalProperties: false`. With the
+field omitted or `false`, hits and ranking are exactly as before. With
+`graph=true`, hits additionally carry:
+
+```json
+{
+  "retrieval": {
+    "lexical_rank": 1,
+    "graph_rank": null,
+    "graph_score": null,
+    "graph_hops": null,
+    "graph_from": null
+  }
+}
+```
+
+Graph-only neighbours have `lexical_rank: null` and a positive `graph_rank`,
+`graph_score`, `graph_hops` (1 or 2) and `graph_from` naming the lexical seed.
+The top `GRAPH_SEED_LIMIT=8` lexical candidates seed the traversal; outgoing
+and incoming `[[wikilinks]]` of active, visible and label-eligible notes are
+followed for at most `GRAPH_DEPTH=2` hops. Manual and legacy links weigh 1.0;
+dense curation links written from now on carry `<!-- birkin:auto-link -->`
+and weigh 0.25; legacy dense links without the marker are indistinguishable
+from handwritten links and keep the normal weight. Fan-out, frontier and
+candidate caps (32, 64 and 64), hop decay 0.5 and deterministic tie-breaks
+keep the expansion bounded. The graph ranking is fused by reciprocal-rank
+fusion at `GRAPH_WEIGHT=0.5` beside lexical 1.0 and the optional semantic
+vote; full lexical matches keep their pin and order ahead of graph-only
+neighbours. `zone`, `include_archive`, expiry, `labels` and the default
+supersession exclusion are honored. Superseded notes become graph seeds or
+graph-only neighbours only with `include_superseded=true`; included ones
+carry status fields alongside `retrieval`. Recall budgets pack the complete
+hit, so `retrieval` counts toward `max_tokens` when both options are on.
+
+The marker remains in the Markdown file and in full note reads as link
+provenance, but it is excluded from `scoring_text`, indexed terms, document
+length, summaries, displayed search snippets and semantic vectors. Searching
+for `birkin` or `auto link` therefore does not match tagged notes, while
+arbitrary HTML comments and the wikilinks themselves remain searchable.
+
+This is an opt-in structural expansion and not a semantic entity graph; no
+model, embedding, network, or vendor recall number is involved. The
+maintainer's independent measurement on the same 972 ML6 questions with links
+added (not our benchmark run and not a universal guarantee) found no gain on
+link-free notes, a slight decrease with random links (`0.713` -> `0.710`
+R@5), and a small gain with three topical links per note at 1,000 notes:
+R@5 `0.710` -> `0.721` and MRR `0.636` -> `0.650`.
+Graph-on query latency was about `1.1` -> `10.4` ms at 1,000 notes and
+`39` -> `108` ms at 10,000. Caching adjacency between queries is a possible
+follow-up, not implemented here.
+
 Ask Hermes to remember a synthetic fact, then recall it in a new session.
 Unmatched searches return no results. Invalid arguments return an error without
 writing a note. Recall is lexical and multilingual; use keywords likely to occur
@@ -409,6 +468,9 @@ for apply, gate, journal/undo and doctor details.
   `"superseded"`), `superseded_by` and `superseded_at` (`null` when active).
 - A complete INDEX or handoff prefetch bundle is never stripped; INDEX
   authors should route current notes rather than superseded ones.
+  Graph expansion follows the same default exclusion: superseded notes are
+  not graph seeds or graph-only neighbours unless `include_superseded=true`,
+  and included hits keep both status and `retrieval` fields.
 
 ## Session handoffs
 

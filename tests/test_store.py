@@ -587,7 +587,8 @@ def test_the_public_calls_are_unchanged() -> None:
         "include_archive: 'bool' = False, now: 'datetime | None' = None, "
         "expansions: 'Mapping[str, Any] | None' = None, "
         "labels: 'Iterable[str] | None' = None, "
-        "include_superseded: 'bool' = False) -> 'list[dict[str, Any]]'")
+        "include_superseded: 'bool' = False, "
+        "graph: 'bool' = False) -> 'list[dict[str, Any]]'")
     assert str(inspect.signature(Mnemosyne.stats)) == (
         "(self) -> 'dict[str, int]'")
     assert str(inspect.signature(forget_note)) == (
