@@ -29,7 +29,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from .mnemosyne import (IDENTITY_ZONE, MAX_ZONES, TYPE_ZONE,
+from .mnemosyne import (AUTO_LINK_RE, IDENTITY_ZONE, MAX_ZONES, TYPE_ZONE,
                         WIKILINK_RE, Mnemosyne, expansion_weights,
                         normalize_zone)
 from .atomic import atomic_write_bytes
@@ -321,7 +321,8 @@ class VaultMemory:
                created_before: str | None = None,
                updated_after: str | None = None,
                updated_before: str | None = None,
-               include_superseded: bool = False
+               include_superseded: bool = False,
+               graph: bool = False
                ) -> list[dict[str, Any]]:
         """Index-backed search (BM25 × dynamics × zone priority). Reads only
         the top ``limit`` note files for snippets — never the whole vault.
@@ -337,8 +338,13 @@ class VaultMemory:
         exactly as before. ``include_superseded`` is forwarded to
         the engine: by default notes carrying supersession state are excluded;
         when included they carry status/superseded_by/superseded_at.  Active
-        hits keep their existing payload.  Provenance fields remain
-        declared-only (#121)."""
+        hits keep their existing payload. Provenance fields remain
+        declared-only (#121). ``graph=True`` opts into deterministic
+        wiki-link expansion as in :meth:`Mnemosyne.search`; with it each hit
+        also carries the engine's ``retrieval`` explanation. The default
+        ``False`` keeps the payload and ordering unchanged."""
+        if type(graph) is not bool:
+            raise ValueError("graph must be a boolean")
         # Use the SAME tokenizer the index/BM25 use (Hangul bigrams included),
         # so the snippet locator finds the tokens that actually matched — a
         # plain whitespace split misses every Korean bigram hit.
@@ -351,7 +357,7 @@ class VaultMemory:
                 temporal=temporal, time_anchor=time_anchor,
                 created_after=created_after, created_before=created_before,
                 updated_after=updated_after, updated_before=updated_before,
-                include_superseded=include_superseded):
+                include_superseded=include_superseded, graph=graph):
             body = h["summary"]
             text = ""
             try:
@@ -371,6 +377,8 @@ class VaultMemory:
                 "labels": h.get("labels", []),
                 **declared_provenance_fields(text),
                 **supersession.declared_state_fields(h)}
+            if "retrieval" in h:
+                hit["retrieval"] = h["retrieval"]
             if "temporal_rank" in h:
                 hit["temporal_rank"] = h["temporal_rank"]
                 hit["temporal_date"] = h["temporal_date"]
@@ -742,6 +750,9 @@ def _snippet(text: str, terms: list[str] | str, width: int = 240) -> str:
     context-token cost. A denser snippet is the cheap fix: pay ~240 chars in
     the search result, save a full-note read.
     """
+    # Link-provenance markers stay in the raw note but never appear in a
+    # displayed snippet as if they were note content.
+    text = AUTO_LINK_RE.sub("", text)
     if isinstance(terms, str):
         terms = [terms]
     low, offsets = _normalize(text)

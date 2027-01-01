@@ -611,6 +611,54 @@ def test_temporal_arm_fuses_with_semantic_and_keeps_full_cover_pinned(
         mnemosyne.SEM_WEIGHT / (mnemosyne.RRF_K + 1))
 
 
+def test_temporal_graph_and_semantic_arms_fuse_with_explainability(
+        tmp_path, monkeypatch):
+    write_note(tmp_path, "covering-doc", "needle today", created="2026-09-01",
+               updated="2026-09-01")
+    write_note(tmp_path, "seed-doc",
+               "needle manual link body [[neighbor-note]] [[graph-only]]",
+               created="2026-09-02", updated="2026-09-02")
+    write_note(tmp_path, "neighbor-note", "plain neighbor", created="2026-10-11",
+               updated="2026-10-11", title="Neighbor note")
+    write_note(tmp_path, "graph-only", "plain graph neighbor",
+               created="2026-09-03", updated="2026-09-03")
+    write_note(tmp_path, "semantic-doc", "plain semantic neighbor",
+               created="2026-09-04", updated="2026-09-04")
+    dex = mnemosyne.Mnemosyne(tmp_path, semantic=False)
+    monkeypatch.setattr(dex, "_semantic_ranking",
+                        lambda query: [("semantic-doc", 0.9)])
+    hits = dex.search("needle today", now=NOW, limit=20, temporal=True,
+                      time_anchor=ANCHOR, graph=True)
+    by_slug = {hit["slug"]: hit for hit in hits}
+    # Full lexical cover stays pinned first even with graph, semantic and
+    # temporal legs all active.
+    assert hits[0]["slug"] == "covering-doc"
+    assert {"seed-doc", "neighbor-note", "graph-only", "semantic-doc"} <= set(
+        by_slug)
+    for hit in hits:
+        assert "retrieval" in hit
+        assert "temporal_window" in hit
+        assert hit["temporal_window"] == TODAY.as_dict()
+    neighbor = by_slug["neighbor-note"]
+    assert neighbor["temporal_rank"] == 1
+    assert neighbor["retrieval"]["graph_rank"] is not None
+    assert neighbor["retrieval"]["graph_from"] == "seed-doc"
+    graph_only = by_slug["graph-only"]
+    assert graph_only["temporal_rank"] is None
+    assert graph_only["temporal_date"] is None
+    assert graph_only["retrieval"]["graph_rank"] is not None
+    assert graph_only["retrieval"]["graph_from"] == "seed-doc"
+    assert by_slug["seed-doc"]["retrieval"]["lexical_rank"] is not None
+    assert by_slug["covering-doc"]["temporal_rank"] is None
+    assert by_slug["covering-doc"]["retrieval"]["graph_rank"] is None
+    assert by_slug["semantic-doc"]["temporal_rank"] is None
+    assert by_slug["semantic-doc"]["retrieval"]["graph_rank"] is None
+    # Turning both optional arms off leaves the plain lexical payload only.
+    plain = dex.search("needle today", now=NOW, limit=20)
+    assert all("retrieval" not in hit and "temporal_rank" not in hit
+               for hit in plain)
+
+
 def test_temporal_arm_does_not_track_access_and_off_payload_is_unchanged(tmp_path):
     vault = tmp_path / "vault"
     write_note(vault, "recent-note", "binary recent terminal body",
@@ -682,6 +730,9 @@ def test_file_and_sqlite_store_recall_forward_temporal_and_filters(tmp_path):
     filtered = files.recall("binary terminal", created_after="2026-10-01")
     assert slugs(filtered) == ["newer-note"]
     assert "temporal_rank" not in filtered[0]
+    graph_hits = files.recall("binary terminal", graph=True)
+    assert slugs(graph_hits) == slugs(files.recall("binary terminal"))
+    assert graph_hits and all("retrieval" in hit for hit in graph_hits)
 
     database = tmp_path / "memory.db"
     report = migrate(
@@ -691,6 +742,7 @@ def test_file_and_sqlite_store_recall_forward_temporal_and_filters(tmp_path):
         sql_hits = store.recall("last week", temporal=True,
                                 time_anchor="2026-10-11")
         assert sql_hits == hits
+        assert store.recall("binary terminal", graph=True) == graph_hits
         assert slugs(store.recall("binary terminal", created_after="2026-10-01")) == [
             "newer-note"]
         with pytest.raises(ValueError, match="created_after"):
@@ -698,6 +750,7 @@ def test_file_and_sqlite_store_recall_forward_temporal_and_filters(tmp_path):
     with ReadOnlySqliteStore(database) as reader:
         assert reader.recall("last week", temporal=True,
                              time_anchor="2026-10-11") == hits
+        assert reader.recall("binary terminal", graph=True) == graph_hits
         assert slugs(reader.recall(
             "binary terminal", updated_after="2026-10-01")) == ["newer-note"]
 
@@ -790,6 +843,12 @@ def test_mcp_search_exposes_temporal_and_filters_with_unchanged_default(tmp_path
     assert hit["temporal_rank"] == 1
     assert hit["temporal_date"] == "2026-09-30"
     assert hit["temporal_window"] == {"start": "2026-09-28", "end": "2026-10-04"}
+    combined = mcp_ok(vault, {
+        "query": "last week", "limit": 10, "temporal": True,
+        "time_anchor": "2026-10-11", "graph": True})
+    combined_hit, = combined["results"]
+    assert combined_hit["temporal_rank"] == 1
+    assert "retrieval" in combined_hit
     filtered = mcp_ok(vault, {
         "query": "binary terminal", "limit": 10,
         "created_after": "2026-10-01"})
@@ -998,6 +1057,13 @@ def test_cli_search_temporal_flags_filters_and_read_only_payload(tmp_path):
         "--vault", str(vault), cwd=tmp_path)
     assert alias.returncode == 0, alias.stderr
     assert json.loads(alias.stdout) == payload
+    with_graph = run_cli(
+        "search", "last week", "--temporal", "--anchor", "2026-10-11",
+        "--graph", "--vault", str(vault), cwd=tmp_path)
+    assert with_graph.returncode == 0, with_graph.stderr
+    graph_payload = json.loads(with_graph.stdout)
+    assert graph_payload["results"][0]["temporal_rank"] == 1
+    assert "retrieval" in graph_payload["results"][0]
     assert json.loads(run_cli(
         "search", "last week", "--anchor", "2026-10-11",
         "--vault", str(vault), cwd=tmp_path).stdout)["results"] == []
@@ -1587,6 +1653,12 @@ def test_hermes_temporal_search_coexists_with_prefetch_dedup_and_budget(tmp_path
         # Prefetch dedup state does not alter temporal search or its filters.
         assert hermes_call(instance, query="last week", temporal=True,
                            time_anchor="2026-10-11") == temporal
+        combined = hermes_call(
+            instance, query="last week", temporal=True,
+            time_anchor="2026-10-11", graph=True)
+        assert combined["success"]
+        assert combined["results"][0]["temporal_rank"] == 1
+        assert "retrieval" in combined["results"][0]
         filtered = hermes_call(
             instance, query="last week", temporal=True,
             time_anchor="2026-10-11", updated_after="2026-10-01")

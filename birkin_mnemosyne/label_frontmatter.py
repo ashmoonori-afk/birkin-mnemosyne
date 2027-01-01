@@ -12,6 +12,8 @@ import re
 from dataclasses import dataclass
 from typing import Final
 
+from .graph_retrieval import AUTO_LINK_RE
+
 BOM: Final = b"\xef\xbb\xbf"
 LABELS_KEY: Final = b"labels"
 HEADER_KEY: Final = re.compile(rb"^([A-Za-z_][A-Za-z0-9_-]*)[ \t]*:")
@@ -151,11 +153,33 @@ def other_fields(raw: bytes, owned: frozenset[bytes]) -> str:
     return b"".join(kept).decode("utf-8")
 
 
-def scoring_text(raw: bytes) -> str:
-    """Keep labels out of retrieval terms/links, including invalid label blocks."""
+def _document_text(raw: bytes) -> str:
+    """Raw note text without the labels header, universal-newline normalized."""
     raw = without_label_field(raw)
     # Match read_text's existing universal-newline retrieval representation.
     return raw.decode("utf-8-sig", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
+
+
+def scoring_text(raw: bytes) -> str:
+    """Keep labels and the auto-link marker out of retrieval/index text.
+
+    Labels are excluded exactly as before.  The curation link-provenance
+    comment ``<!-- birkin:auto-link -->`` stays in the file and in full note
+    reads, but its words never become terms, document length, summaries,
+    snippets or semantic input.  Only that exact marker (with tolerated
+    surrounding whitespace) is removed; arbitrary HTML comments and the
+    wikilinks themselves remain searchable.
+    """
+    return AUTO_LINK_RE.sub("", _document_text(raw))
+
+
+def provenance_text(raw: bytes) -> str:
+    """Decoded note text without labels, with the auto-link marker retained.
+
+    Used only to read link provenance (which lines carry the marker) from the
+    note; retrieval scoring uses :func:`scoring_text` with the marker removed.
+    """
+    return _document_text(raw)
 
 
 def _line_eol(line: bytes) -> bytes:

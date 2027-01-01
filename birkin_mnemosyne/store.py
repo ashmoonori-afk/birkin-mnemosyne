@@ -47,7 +47,7 @@ from . import mnemosyne as _engine
 from .curation import _snapshot
 from .curation_contract import PLAN_VERSION
 from .curation_gate import validate_clamp
-from .label_frontmatter import scoring_text
+from .label_frontmatter import provenance_text, scoring_text
 from .memory import VaultMemory, _compose_note, _write_args
 from .mnemosyne import (
     ARCHIVE_ZONE,
@@ -241,6 +241,7 @@ class MemoryStore(Protocol):
                updated_after: str | None = None,
                updated_before: str | None = None,
                include_superseded: bool = False,
+               graph: bool = False,
                ) -> list[dict[str, Any]]:
         """Ranked hits, exactly as :meth:`Mnemosyne.search` gives them."""
         ...
@@ -313,6 +314,7 @@ class FileStore:
                updated_after: str | None = None,
                updated_before: str | None = None,
                include_superseded: bool = False,
+               graph: bool = False,
                ) -> list[dict[str, Any]]:
         return self.dex.search(query, limit=limit, zone=zone,
                                include_archive=include_archive, now=now,
@@ -322,7 +324,8 @@ class FileStore:
                                created_before=created_before,
                                updated_after=updated_after,
                                updated_before=updated_before,
-                               include_superseded=include_superseded)
+                               include_superseded=include_superseded,
+                               graph=graph)
 
     def correct(self, key: str, body: str, *, source: Source | None,
                 expected_version: int | None = None,
@@ -636,14 +639,17 @@ class SqliteStore:
                     f"SELECT {_ENTRY_COLUMNS} FROM memories ORDER BY id"):
                 terms: dict[str, int] = {}
                 by_id[mid] = terms
+                raw_doc = bytes(doc)
                 by, at = supersession.state_from_text(
-                    bytes(doc).decode("utf-8-sig", errors="replace"))
+                    raw_doc.decode("utf-8-sig", errors="replace"))
                 notes[key] = {
                     "title": title, "rel": rel, "zone": zone, "type": kind,
                     "tags": json.loads(tags), "labels": json.loads(labels),
                     "links": json.loads(links), "created": created,
                     "updated": updated, "confidence": confidence,
                     "polarity": polarity, "expires_at": expires_at,
+                    "auto_links": _engine.auto_link_targets(
+                        provenance_text(raw_doc)),
                     "summary": summary, "mtime": changed_ms / 1000.0,
                     "size": size, "doclen": doclen, "terms": terms,
                     "superseded_by": by, "superseded_at": at}
@@ -821,6 +827,7 @@ class SqliteStore:
                updated_after: str | None = None,
                updated_before: str | None = None,
                include_superseded: bool = False,
+               graph: bool = False,
                ) -> list[dict[str, Any]]:
         with self._mutex:
             return self._engine.search(
@@ -829,7 +836,7 @@ class SqliteStore:
                 temporal=temporal, time_anchor=time_anchor,
                 created_after=created_after, created_before=created_before,
                 updated_after=updated_after, updated_before=updated_before,
-                include_superseded=include_superseded)
+                include_superseded=include_superseded, graph=graph)
 
     def correct(self, key: str, body: str, *, source: Source | None,
                 expected_version: int | None = None,
@@ -1159,6 +1166,7 @@ class ReadOnlySqliteStore:
                updated_after: str | None = None,
                updated_before: str | None = None,
                include_superseded: bool = False,
+               graph: bool = False,
                ) -> list[dict[str, Any]]:
         """Ranked hits with the same fields as :meth:`SqliteStore.recall`."""
         with self._mutex:
@@ -1174,7 +1182,7 @@ class ReadOnlySqliteStore:
                         created_before=created_before,
                         updated_after=updated_after,
                         updated_before=updated_before,
-                        include_superseded=include_superseded)
+                        include_superseded=include_superseded, graph=graph)
             except sqlite3.Error as exc:
                 raise StoreError(f"{self.path}: cannot read store: "
                                  f"{exc}") from exc

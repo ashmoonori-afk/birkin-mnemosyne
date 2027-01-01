@@ -98,6 +98,10 @@ def add_notes_parsers(
         "--include-superseded", dest="include_superseded", action="store_true",
         help="also return notes carrying superseded_by state (tagged "
         "status=superseded); default excludes stale facts")
+    _ = search.add_argument(
+        "--graph", action="store_true", default=False,
+        help="opt into deterministic wiki-link graph expansion from the top "
+        "lexical seeds (off by default; hits add a retrieval explanation)")
     listed = commands.add_parser(
         "list", help="list notes newest first as JSON", allow_abbrev=False,
     )
@@ -230,7 +234,8 @@ def _search(dex: Mnemosyne, args: argparse.Namespace,
                           created_before=args.created_before,
                           updated_after=args.updated_after,
                           updated_before=args.updated_before,
-                          include_superseded=args.include_superseded)
+                          include_superseded=args.include_superseded,
+                          graph=args.graph)
     except TemporalWindowError as exc:
         # e.g. an extreme --anchor whose temporal phrase window leaves the
         # supported calendar range.
@@ -241,7 +246,7 @@ def _search(dex: Mnemosyne, args: argparse.Namespace,
             _, body, text = _read(dex, hit)
         except OSError:
             body = hit["summary"]
-        entry: dict[str, Any] = {
+        result = {
             "slug": hit["slug"], "title": hit["title"],
             "zone": hit["zone"] or "inbox", "type": hit["type"],
             "polarity": hit["polarity"], "updated": hit["updated"],
@@ -251,11 +256,13 @@ def _search(dex: Mnemosyne, args: argparse.Namespace,
             **declared_provenance_fields(text),
             **supersession.declared_state_fields(hit),
         }
+        if "retrieval" in hit:
+            result["retrieval"] = hit["retrieval"]
         if "temporal_rank" in hit:
-            entry["temporal_rank"] = hit["temporal_rank"]
-            entry["temporal_date"] = hit["temporal_date"]
-            entry["temporal_window"] = hit["temporal_window"]
-        results.append(entry)
+            result["temporal_rank"] = hit["temporal_rank"]
+            result["temporal_date"] = hit["temporal_date"]
+            result["temporal_window"] = hit["temporal_window"]
+        results.append(result)
     if max_tokens is not None:
         packed = pack_items(results, max_tokens=max_tokens,
                             cost=canonical_json_tokens)

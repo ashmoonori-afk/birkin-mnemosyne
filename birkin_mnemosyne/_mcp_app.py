@@ -69,6 +69,8 @@ Long-term memory: a vault of Markdown notes ranked by BM25 plus usage decay.
 - Search matches words, not meaning. When the note may be worded differently
   from the question, also pass synonyms / keywords / related / note_line to
   memory_search; the query's own words still rank highest.
+  Optional graph=true follows wiki-links one or two hops from matching notes;
+  it is off by default and reports retrieval explanations only when on.
 - Store durable facts with memory_remember (mode="create"; use "append" to add
   to a note, "replace" only with the expected_version from memory_get_note).
 - memory_forget archives (never deletes) and is a dry run unless confirm=true.
@@ -337,6 +339,11 @@ def create_server(vault: Path, *, evidence_required: bool = False,
             description="include notes carrying superseded_by state "
             "(default false = ordinary recall excludes stale facts; "
             "included hits carry status, superseded_by, superseded_at)")] = False,
+        graph: Annotated[bool, Field(
+            strict=True,
+            description="opt into deterministic wiki-link graph expansion "
+            "from the top lexical seeds (1-2 hops, active visible notes, "
+            "manual links weigh more than auto dense links); omitted = off")] = False,
     ) -> dict[str, Any]:
         """Search memory notes (BM25 + usage decay + zone priority).
 
@@ -389,7 +396,12 @@ def create_server(vault: Path, *, evidence_required: bool = False,
         excludes notes whose frontmatter declares a valid superseded_by path,
         and ranks the remaining notes as before; pass include_superseded=true
         to inspect them (tagged with status="superseded", superseded_by and
-        superseded_at). Active hits keep their existing payload."""
+        superseded_at). Active hits keep their existing payload. With
+        graph=true each hit also carries retrieval rank fields; ordinary
+        recall excludes superseded notes from graph seeds and neighbours
+        unless include_superseded=true."""
+        if type(graph) is not bool:
+            raise ToolError("graph must be a boolean")
         try:
             wanted = normalize_labels(labels) if labels is not None else None
         except LabelError as exc:
@@ -418,7 +430,7 @@ def create_server(vault: Path, *, evidence_required: bool = False,
                 created_before=created_before,
                 updated_after=updated_after,
                 updated_before=updated_before,
-                include_superseded=include_superseded)
+                include_superseded=include_superseded, graph=graph)
         except TemporalWindowError as exc:
             # e.g. a recognised temporal phrase whose window arithmetic falls
             # outside 0001-01-01..9999-12-31 for an extreme time_anchor.
@@ -429,7 +441,7 @@ def create_server(vault: Path, *, evidence_required: bool = False,
                 _, body, text = _read(h)
             except OSError:
                 body = h["summary"]
-            entry = {
+            result = {
                 "slug": h["slug"], "title": h["title"],
                 "zone": h["zone"] or "inbox", "type": h["type"],
                 "polarity": h["polarity"], "updated": h["updated"],
@@ -439,11 +451,13 @@ def create_server(vault: Path, *, evidence_required: bool = False,
                 **declared_provenance_fields(text),
                 **supersession.declared_state_fields(h),
             }
+            if "retrieval" in h:
+                result["retrieval"] = h["retrieval"]
             if "temporal_rank" in h:
-                entry["temporal_rank"] = h["temporal_rank"]
-                entry["temporal_date"] = h["temporal_date"]
-                entry["temporal_window"] = h["temporal_window"]
-            results.append(entry)
+                result["temporal_rank"] = h["temporal_rank"]
+                result["temporal_date"] = h["temporal_date"]
+                result["temporal_window"] = h["temporal_window"]
+            results.append(result)
         if max_tokens is not None:
             try:
                 packed = pack_items(results, max_tokens=max_tokens,

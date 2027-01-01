@@ -108,7 +108,12 @@ def validate_clamp(plan: dict[str, Any], dex: Mnemosyne,
             elif a == b:
                 res.drop(raw, "self-link")
             else:
-                res.accepted.append(raw)
+                # Link provenance is decided by the executor, never by the
+                # model: a plan's link op is a manual/explicit link, while
+                # _dense_zone_links marks its generated links auto below.
+                res.accepted.append(
+                    {key: value for key, value in raw.items()
+                     if key != "auto"})
         elif op == "supersede":
             st, by = _str_field(raw, "stale"), _str_field(raw, "by")
             stale_ident = bindings.get(st) if st is not None else None
@@ -247,6 +252,7 @@ def _dense_zone_links(accepted: list[dict[str, Any]],
                 if pair in pairs:
                     continue
                 expanded.append({"op": "link", "a": a, "b": b,
+                                 "auto": True,
                                  "reason": f"dense zone link: {zone}"})
                 pairs.add(pair)
                 added += 1

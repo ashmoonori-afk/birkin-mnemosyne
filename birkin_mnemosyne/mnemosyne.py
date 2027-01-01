@@ -53,10 +53,22 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
-from . import frontmatter, supersession
+from . import frontmatter, graph_retrieval, supersession
+from .graph_retrieval import (AUTO_LINK_MARKER as AUTO_LINK_MARKER,
+                              AUTO_LINK_RE as AUTO_LINK_RE,
+                              GRAPH_AUTO_WEIGHT as GRAPH_AUTO_WEIGHT,
+                              GRAPH_DEPTH as GRAPH_DEPTH,
+                              GRAPH_HOP_DECAY as GRAPH_HOP_DECAY,
+                              GRAPH_MANUAL_WEIGHT as GRAPH_MANUAL_WEIGHT,
+                              GRAPH_MAX_CANDIDATES as GRAPH_MAX_CANDIDATES,
+                              GRAPH_MAX_FANOUT as GRAPH_MAX_FANOUT,
+                              GRAPH_MAX_FRONTIER as GRAPH_MAX_FRONTIER,
+                              GRAPH_SEED_LIMIT as GRAPH_SEED_LIMIT,
+                              GRAPH_WEIGHT as GRAPH_WEIGHT,
+                              GraphHit as GraphHit)
 from .labels import read_labels
 from .label_values import LabelError, normalize_labels
-from .label_frontmatter import scoring_text
+from .label_frontmatter import provenance_text, scoring_text
 from .atomic import atomic_write, atomic_write_bytes
 from .vault_lock import VaultLock
 from .vault_paths import archived_zone, checked_note_path, hidden_or_cache
@@ -89,7 +101,7 @@ STALE_EFF, STALE_DAYS = 0.1, 90       # hermes curator archive tier
 MAX_ZONES = 24
 RELATED_LIMIT = 5                     # A-MEM: keep top-k small
 RELATED_QUERY_TERMS = 12
-INDEX_VERSION = 6                     # 2-3: Unicode tokenizer, stems; 4: zlib; 5: labels; 6: supersession
+INDEX_VERSION = 7                     # 2-3: Unicode tokenizer, stems; 4: zlib; 5: labels; 6: supersession; 7: auto_links after 6 supersession
 SCRIPT_BONUS = 0.5                    # per extra query script a note matches
 STEM_PREFIX, STEM_MIN, STEM_MARK = 5, 6, "~"   # truncation stem of long words
 INDEX_SAVE_INTERVAL = 2.0              # single-note changes save the index at most this often (s)
@@ -110,6 +122,29 @@ IDENTITY_ZONE = "identity"
 
 ZONE_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
 WIKILINK_RE = re.compile(r"\[\[([^\]|#]+)(?:[|#][^\]]*)?\]\]")
+
+
+def auto_link_targets(text: str) -> list[str]:
+    """Wikilink targets written with the auto-link marker on their line.
+
+    A target that also appears on an unmarked line (a hand-written link to
+    the same place) is manual/unknown and is not listed as auto.  Legacy
+    links written before the marker existed have no tag and therefore count
+    as manual/unknown.
+    """
+    marked: set[str] = set()
+    plain: set[str] = set()
+    for line in text.splitlines():
+        targets = WIKILINK_RE.findall(line)
+        if not targets:
+            continue
+        if AUTO_LINK_RE.search(line):
+            marked.update(targets)
+        else:
+            plain.update(targets)
+    return sorted(marked - plain)
+
+
 _CJK = ("\u3005\u3007\u3040-\u309f\u30a1-\u30fa\u30fc-\u30ff\u31f0-\u31ff"
         "\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U0003134f")
 _HANGUL = "\uac00-\ud7a3"
@@ -430,6 +465,7 @@ def _entry_from_bytes(raw: bytes, rel: str, mtime: float,
     """The index entry of one note document, wherever its bytes are kept
     (a vault file or a row of :class:`birkin_mnemosyne.store.SqliteStore`)."""
     text = scoring_text(raw)
+    provenance = provenance_text(raw)
     meta, body = frontmatter.parse(text)
     try:
         labels = read_labels(raw)
@@ -461,6 +497,7 @@ def _entry_from_bytes(raw: bytes, rel: str, mtime: float,
         "type": str(meta.get("type", "topic")),
         "tags": tags, "labels": list(labels or ()),
         "links": sorted(set(WIKILINK_RE.findall(text))),
+        "auto_links": auto_link_targets(provenance),
         "created": str(meta.get("created", "")),
         "updated": str(meta.get("updated", "")),
         "confidence": confidence,
@@ -1212,7 +1249,8 @@ class Mnemosyne:
                created_before: str | None = None,
                updated_after: str | None = None,
                updated_before: str | None = None,
-               include_superseded: bool = False
+               include_superseded: bool = False,
+               graph: bool = False
                ) -> list[dict[str, Any]]:
         """BM25 × (1 + W_DYN·eff/cap + W_ZONE·zone priority), index-only.
 
@@ -1293,12 +1331,34 @@ class Mnemosyne:
         cut, like the other visibility and eligibility rules; active hits keep
         their existing payload. Scores are computed over the full corpus as
         before.
+
+        ``graph=True`` adds the deterministic wiki-link expansion arm (see
+        :mod:`birkin_mnemosyne.graph_retrieval`): the top lexical seeds are
+        followed through outgoing and incoming links of active, visible,
+        eligible notes up to two hops, manual links weigh 1.0 and links
+        marked auto-generated by dense curation 0.25. The graph ranking is
+        fused by reciprocal rank fusion with weight ``GRAPH_WEIGHT`` (0.5)
+        beside the lexical arm (1.0), the optional semantic arm and the
+        optional temporal arm; a graph-only hit therefore has a positive RRF
+        score rather than zero. Notes holding every original unit of the query
+        stay first, in lexical order. No lexical seed (or no reached neighbour)
+        means the graph arm contributes nothing. With ``graph=False`` (the
+        default) scores, order and payloads are exactly unchanged. With graph
+        requested each hit carries ``retrieval`` with ``lexical_rank``,
+        ``graph_rank``, ``graph_score``, ``graph_hops`` and ``graph_from``.
+        The graph never bypasses zone/archive, expiry, label eligibility, date
+        bounds or the default supersession exclusion; with
+        ``include_superseded=True`` superseded notes may also seed and be
+        reached as graph neighbours (still carrying their status fields). It
+        never writes to the vault.
         """
         # A malformed label request is rejected before refresh or any other
         # index/cache lookup, so a refused search has no side effects; an
         # empty request normalises to no restriction and leaves ranking
         # untouched.
         temporal = validate_temporal_flag(temporal)
+        if type(graph) is not bool:
+            raise ValueError("graph must be a boolean")
         anchor_given = parse_time_anchor(time_anchor)
         created_after_date = parse_date_filter(created_after, "created_after")
         created_before_date = parse_date_filter(created_before, "created_before")
@@ -1424,10 +1484,14 @@ class Mnemosyne:
                 return []
             hybrid = bool(sem_ranked or temporal_ranked)
 
-            def fuse(lexical: dict[str, float]) -> tuple[
-                    dict[str, float], dict[str, int], list[str]]:
-                """(fused scores, lexical ranks, notes that hold every
-                original unit of the query) for one lexical scoring."""
+            def graph_allowed(s: str) -> bool:
+                # The same pre-cut visibility/eligibility rules as every other
+                # leg: labels, date bounds, archive/expiry/zone scope and
+                # supersession exclusion unless include_superseded is set.
+                return searchable(s)
+
+            def lexical_order(lexical: dict[str, float]
+                              ) -> list[tuple[str, float]]:
                 # The lexical leg is ranked the way the core ranks (usage and
                 # zone boosts included) and nothing multiplies the fused score:
                 # reciprocal ranks sit so close together (1/6 vs 1/7) that a
@@ -1438,15 +1502,43 @@ class Mnemosyne:
                               if searchable(s)),
                              key=lambda kv: kv[1], reverse=True)[:FUSE_DEPTH]
                 # equal scores fall back to the newer note, as in the core
-                bm_list = sorted(((s, v * boost(s)) for s, v in top),
-                                 key=lambda kv: (kv[1], notes[kv[0]]["updated"]),
-                                 reverse=True)
+                return sorted(((s, v * boost(s)) for s, v in top),
+                              key=lambda kv: (kv[1], notes[kv[0]]["updated"]),
+                              reverse=True)
+
+            graph_cache: dict[tuple[str, ...], list[GraphHit]] = {}
+
+            def graph_for(bm_list: list[tuple[str, float]]) -> list[GraphHit]:
+                if not graph:
+                    return []
+                key = tuple(s for s, _ in bm_list)
+                cached = graph_cache.get(key)
+                if cached is None:
+                    cached = graph_retrieval.expand_graph(
+                        notes, bm_list, resolve=self._key,
+                        allowed=graph_allowed,
+                        include_superseded=include_superseded)
+                    graph_cache[key] = cached
+                return cached
+
+            def fuse(lexical: dict[str, float]) -> tuple[
+                    dict[str, float], dict[str, int], list[str],
+                    list[GraphHit]]:
+                """(fused scores, lexical ranks, full-cover notes, graph
+                hits) for one lexical scoring."""
+                bm_list = lexical_order(lexical)
+                graph_hits = graph_for(bm_list)
+                graph_list = [(h.slug, h.score) for h in graph_hits]
                 rankings = [bm_list]
                 weights = [1.0]
                 if sem_ranked:
-                    rankings.append([(s, v) for s, v in sem_ranked if s in notes])
-                    weights.append(
-                        SEM_WEIGHT_CJK if _mostly_cjk(query) else SEM_WEIGHT)
+                    rankings.append([(s, v) for s, v in sem_ranked
+                                     if s in notes])
+                    weights.append(SEM_WEIGHT_CJK if _mostly_cjk(query)
+                                   else SEM_WEIGHT)
+                if graph_list:
+                    rankings.append(graph_list)
+                    weights.append(graph_retrieval.GRAPH_WEIGHT)
                 if temporal_ranked:
                     rankings.append(temporal_ranked)
                     weights.append(TEMPORAL_WEIGHT)
@@ -1457,7 +1549,7 @@ class Mnemosyne:
                 top_fused = max(fused.values(), default=0.0)
                 for i, s in enumerate(covering):
                     fused[s] = top_fused + len(covering) - i
-                return fused, _shared_ranks(bm_list), covering
+                return fused, _shared_ranks(bm_list), covering, graph_hits
 
             # Notes that hold every original unit of the query ("full") take
             # no expansion score and keep the score the core gives them, so an
@@ -1475,12 +1567,35 @@ class Mnemosyne:
                     if s not in full:
                         base[s] = base.get(s, 0.0) + v
             bm_order: dict[str, int] = {}
+            main_graph_hits: list[GraphHit] = []
+            lexical_ranks: dict[str, int] = {}
+            graph_used = False
             if hybrid:
-                base, bm_order, _ = fuse(base)
+                base, bm_order, _, main_graph_hits = fuse(base)
+                graph_used = True
+                lexical_ranks = bm_order
                 if added:
-                    core, _, full = fuse(literal)
+                    core, _, full, _ = fuse(literal)
                     for s in full:
                         base[s] = core[s]
+            elif graph:
+                main_bm = lexical_order(base)
+                main_graph_hits = graph_for(main_bm)
+                lexical_ranks = _shared_ranks(main_bm)
+                if main_graph_hits:
+                    base, bm_order, covering, main_graph_hits = fuse(base)
+                    graph_used = True
+                    lexical_ranks = bm_order
+                    if added:
+                        core, _, full, _ = fuse(literal)
+                        for s in full:
+                            base[s] = core[s]
+                    else:
+                        full = covering
+            graph_hit_map = {h.slug: h for h in main_graph_hits}
+            graph_ranks = (_shared_ranks([(h.slug, h.score)
+                                          for h in main_graph_hits])
+                           if main_graph_hits else {})
             # Only a note this search can return is moved to the front: a full
             # match in another zone, archived or expired must not take a
             # candidate slot from a note the core would have returned.
@@ -1496,14 +1611,25 @@ class Mnemosyne:
                 if not visible(s):
                     continue
                 e = notes[s]
-                score = bm if hybrid else bm * boost(s)
-                hit: dict[str, Any] = {
-                    "slug": s, "title": e["title"], "zone": e["zone"],
-                    "rel": e["rel"], "type": e["type"],
-                    "labels": e.get("labels", []),
-                    "summary": e["summary"], "links": e["links"],
-                    "polarity": e["polarity"], "score": score,
-                    "updated": e["updated"]}
+                score = bm if graph_used else bm * boost(s)
+                hit = {"slug": s, "title": e["title"], "zone": e["zone"],
+                       "rel": e["rel"], "type": e["type"],
+                       "labels": e.get("labels", []),
+                       "summary": e["summary"], "links": e["links"],
+                       "polarity": e["polarity"], "score": score,
+                       "updated": e["updated"]}
+                if graph:
+                    graph_hit = graph_hit_map.get(s)
+                    hit["retrieval"] = {
+                        "lexical_rank": lexical_ranks.get(s),
+                        "graph_rank": graph_ranks.get(s),
+                        "graph_score": (graph_hit.score
+                                        if graph_hit is not None else None),
+                        "graph_hops": (graph_hit.hops
+                                       if graph_hit is not None else None),
+                        "graph_from": (graph_hit.seed
+                                       if graph_hit is not None else None),
+                    }
                 hit.update(supersession.declared_state_fields(e))
                 if temporal_active:
                     assert window is not None
