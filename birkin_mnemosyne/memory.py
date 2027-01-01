@@ -29,7 +29,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from .mnemosyne import (IDENTITY_ZONE, MAX_ZONES, TYPE_ZONE,
+from .mnemosyne import (AUTO_LINK_RE, IDENTITY_ZONE, MAX_ZONES, TYPE_ZONE,
                         WIKILINK_RE, Mnemosyne, expansion_weights,
                         normalize_zone)
 from .atomic import atomic_write_bytes
@@ -315,7 +315,8 @@ class VaultMemory:
     def search(self, query: str, limit: int = 8,
                expansions: Mapping[str, Any] | None = None,
                labels: Iterable[str] | None = None,
-               include_superseded: bool = False
+               include_superseded: bool = False,
+               graph: bool = False
                ) -> list[dict[str, Any]]:
         """Index-backed search (BM25 × dynamics × zone priority). Reads only
         the top ``limit`` note files for snippets — never the whole vault.
@@ -325,8 +326,13 @@ class VaultMemory:
         preserves scores and ordering. ``include_superseded`` is forwarded to
         the engine: by default notes carrying supersession state are excluded;
         when included they carry status/superseded_by/superseded_at.  Active
-        hits keep their existing payload.  Provenance fields remain
-        declared-only (#121)."""
+        hits keep their existing payload. Provenance fields remain
+        declared-only (#121). ``graph=True`` opts into deterministic
+        wiki-link expansion as in :meth:`Mnemosyne.search`; with it each hit
+        also carries the engine's ``retrieval`` explanation. The default
+        ``False`` keeps the payload and ordering unchanged."""
+        if type(graph) is not bool:
+            raise ValueError("graph must be a boolean")
         # Use the SAME tokenizer the index/BM25 use (Hangul bigrams included),
         # so the snippet locator finds the tokens that actually matched — a
         # plain whitespace split misses every Korean bigram hit.
@@ -336,7 +342,8 @@ class VaultMemory:
         out: list[dict[str, Any]] = []
         for h in self.dex.search(query, limit=limit, expansions=expansions,
                                  labels=labels,
-                                 include_superseded=include_superseded):
+                                 include_superseded=include_superseded,
+                                 graph=graph):
             body = h["summary"]
             text = ""
             try:
@@ -348,13 +355,16 @@ class VaultMemory:
                 pass
             # related capped at 3 (top-k link policy: beyond a note's closest
             # neighbors, extra links are injection dead weight)
-            out.append({"title": h["slug"],
-                        "snippet": _snippet(body, terms),
-                        "zone": h["zone"] or "inbox",
-                        "related": [_slug(t) for t in h["links"][:3]],
-                        "labels": h.get("labels", []),
-                        **declared_provenance_fields(text),
-                        **supersession.declared_state_fields(h)})
+            hit = {"title": h["slug"],
+                   "snippet": _snippet(body, terms),
+                   "zone": h["zone"] or "inbox",
+                   "related": [_slug(t) for t in h["links"][:3]],
+                   "labels": h.get("labels", []),
+                   **declared_provenance_fields(text),
+                   **supersession.declared_state_fields(h)}
+            if "retrieval" in h:
+                hit["retrieval"] = h["retrieval"]
+            out.append(hit)
         return out
 
     def neighbors(self, title: str) -> list[str]:
@@ -721,6 +731,9 @@ def _snippet(text: str, terms: list[str] | str, width: int = 240) -> str:
     context-token cost. A denser snippet is the cheap fix: pay ~240 chars in
     the search result, save a full-note read.
     """
+    # Link-provenance markers stay in the raw note but never appear in a
+    # displayed snippet as if they were note content.
+    text = AUTO_LINK_RE.sub("", text)
     if isinstance(terms, str):
         terms = [terms]
     low, offsets = _normalize(text)
