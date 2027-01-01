@@ -255,6 +255,48 @@ def test_note_metadata_utc_date_parsing_and_malformed_values():
         assert note_utc_date(bad) is None
 
 
+EXTREME_ANCHOR_STRINGS = (
+    "0001-01-01T00:00:00+09:00",
+    "9999-12-31T23:59:59-09:00",
+)
+
+
+@pytest.mark.parametrize("raw", EXTREME_ANCHOR_STRINGS)
+def test_offset_datetime_at_year_boundary_is_unconvertible_not_overflow(raw):
+    # UTC conversion would leave date.min/date.max: note metadata is treated
+    # as missing/malformed (None), never an OverflowError.
+    assert note_utc_date(raw) is None
+    with pytest.raises(ValueError, match="time_anchor") as caught:
+        parse_time_anchor(raw)
+    assert not isinstance(caught.value, OverflowError)
+    # The string itself is structurally valid ISO; only its UTC conversion is
+    # outside the supported range.
+    assert "supported calendar range" in str(caught.value)
+
+
+@pytest.mark.parametrize("aware", [
+    datetime(1, 1, 1, tzinfo=timezone(timedelta(hours=9))),
+    datetime(9999, 12, 31, 23, 59, 59,
+             tzinfo=timezone(timedelta(hours=-9))),
+])
+def test_extreme_aware_datetime_anchor_and_now_raise_value_error(aware):
+    with pytest.raises(ValueError, match="time_anchor"):
+        parse_time_anchor(aware)
+    with pytest.raises(ValueError, match="now datetime"):
+        anchor_date(None, aware)
+
+
+def test_normal_offset_and_naive_datetime_conversions_still_work():
+    assert note_utc_date("2026-10-11T23:30:00-02:00") == date(2026, 10, 12)
+    assert note_utc_date("2026-10-11T00:30:00+02:00") == date(2026, 10, 10)
+    assert note_utc_date("2026-10-11T23:30:00") == date(2026, 10, 11)
+    assert parse_time_anchor("2026-10-11T23:30:00-02:00") == date(2026, 10, 12)
+    assert parse_time_anchor("2026-10-11T00:30:00+02:00") == date(2026, 10, 10)
+    assert anchor_date(
+        None, datetime(2026, 10, 11, 23, 30, tzinfo=timezone(timedelta(hours=-2)))
+    ) == date(2026, 10, 12)
+
+
 # -- structured date filters -------------------------------------------------
 
 
@@ -1361,6 +1403,113 @@ def test_cli_temporal_window_overflow_exits_two(tmp_path, query, anchor):
                      "--vault", str(vault), cwd=tmp_path)
     assert result.returncode == 2
     assert b"outside the supported calendar range" in result.stderr
+    assert digests(vault) == before
+
+
+@pytest.mark.parametrize("extreme", EXTREME_ANCHOR_STRINGS)
+def test_extreme_offset_note_dates_never_match_or_crash_any_search(tmp_path, extreme):
+    write_note(tmp_path, "normal-note", "binary reachable normal",
+               created="2026-10-11", updated="2026-10-11")
+    write_note(tmp_path, "extreme-note", "binary reachable extreme",
+               created=extreme, updated=extreme)
+    dex = mnemosyne.Mnemosyne(tmp_path)
+    # Plain lexical search is unaffected by the unconvertible metadata.
+    plain = dex.search("binary reachable", now=NOW, limit=10)
+    assert set(slugs(plain)) == {"normal-note", "extreme-note"}
+    assert all("temporal_rank" not in hit for hit in plain)
+    # Temporal search visits the extreme note's dates and simply excludes it.
+    temporal = dex.search("today", now=NOW, temporal=True, time_anchor=ANCHOR)
+    assert slugs(temporal) == ["normal-note"]
+    assert temporal[0]["temporal_rank"] == 1
+    assert temporal[0]["temporal_date"] == "2026-10-11"
+    # No date filter can match the missing/unconvertible metadata, and reaching
+    # the note never raises OverflowError.
+    filter_cases = (
+        {"created_after": "0001-01-01"},
+        {"created_before": "9999-12-31"},
+        {"updated_after": "0001-01-01"},
+        {"updated_before": "9999-12-31"},
+        {"created_after": "0001-01-01", "created_before": "9999-12-31"},
+        {"updated_after": "0001-01-01", "updated_before": "9999-12-31"},
+        {"created_after": "0001-01-01", "updated_before": "9999-12-31"},
+    )
+    for kwargs in filter_cases:
+        hits = dex.search("binary reachable", now=NOW, limit=10, **kwargs)
+        assert slugs(hits) == ["normal-note"], kwargs
+
+
+@pytest.mark.parametrize("anchor", EXTREME_ANCHOR_STRINGS)
+@pytest.mark.parametrize("temporal_flag", [False, True])
+def test_core_extreme_offset_anchor_string_raises_value_error_before_refresh(
+        tmp_path, monkeypatch, anchor, temporal_flag):
+    write_note(tmp_path, "note", "binary body", created="2026-01-01",
+               updated="2026-01-01")
+    refreshed: list[bool] = []
+    original_refresh = mnemosyne.Mnemosyne.refresh
+
+    def recording_refresh(self):
+        refreshed.append(True)
+        original_refresh(self)
+
+    monkeypatch.setattr(mnemosyne.Mnemosyne, "refresh", recording_refresh)
+    dex = mnemosyne.Mnemosyne(tmp_path)
+    with pytest.raises(ValueError, match="time_anchor") as caught:
+        dex.search("kimchi today", now=NOW, temporal=temporal_flag,
+                   time_anchor=anchor)
+    assert "OverflowError" not in str(caught.value)
+    assert "supported calendar range" in str(caught.value)
+    assert refreshed == []
+    # The refused anchor does not poison later ordinary searches.
+    assert slugs(dex.search("binary", now=NOW)) == ["note"]
+    assert refreshed == [True]
+
+
+@pytest.mark.parametrize("anchor", EXTREME_ANCHOR_STRINGS)
+@pytest.mark.parametrize("temporal_flag", [False, True])
+def test_mcp_extreme_offset_anchor_string_is_a_tool_error(
+        tmp_path, anchor, temporal_flag):
+    vault = tmp_path / "vault"
+    write_note(vault, "note", "binary body", created="2026-01-01",
+               updated="2026-01-01")
+    result = mcp_call(vault, {"query": "kimchi today",
+                              "temporal": temporal_flag, "time_anchor": anchor})
+    assert result.is_error
+    text = " ".join(content.text for content in result.content
+                    if hasattr(content, "text"))
+    assert "time_anchor" in text and "supported calendar range" in text
+    assert "Traceback" not in text
+    assert slugs(mcp_ok(vault, {"query": "binary"})["results"]) == ["note"]
+
+
+@pytest.mark.parametrize("anchor", EXTREME_ANCHOR_STRINGS)
+@pytest.mark.parametrize("temporal_flag", [False, True])
+def test_hermes_extreme_offset_anchor_string_is_invalid_argument(
+        tmp_path, hermes_provider, anchor, temporal_flag):
+    vault = hermes_vault(tmp_path)
+    write_note(vault, "hermes-note", "binary hermes body", created="2026-01-01",
+               updated="2026-01-01", zone="knowledge", title="Hermes note")
+    result = hermes_call(hermes_provider, query="kimchi today",
+                         temporal=temporal_flag, time_anchor=anchor)
+    assert result["success"] is False
+    assert str(result["error"]).startswith("time_anchor:")
+    assert "Traceback" not in str(result["error"])
+    assert hermes_call(hermes_provider, query="binary hermes")["results"]
+
+
+@pytest.mark.parametrize("anchor", EXTREME_ANCHOR_STRINGS)
+@pytest.mark.parametrize("extra", [(), ("--temporal",)])
+def test_cli_extreme_offset_anchor_exits_two_without_traceback(
+        tmp_path, anchor, extra):
+    vault = tmp_path / "vault"
+    write_note(vault, "note", "binary body", created="2026-01-01",
+               updated="2026-01-01")
+    before = digests(vault)
+    result = run_cli("search", "kimchi today", "--anchor", anchor, *extra,
+                     "--vault", str(vault), cwd=tmp_path)
+    assert result.returncode == 2
+    assert b"time_anchor" in result.stderr
+    assert b"Traceback" not in result.stderr
+    assert b"OverflowError" not in result.stderr
     assert digests(vault) == before
 
 

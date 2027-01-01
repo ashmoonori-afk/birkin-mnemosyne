@@ -78,7 +78,12 @@ def _strict_date(raw: str) -> date | None:
 
 
 def _parse_datetime(raw: str) -> datetime | None:
-    """Strict ISO datetime -> UTC-aware datetime, or None when malformed."""
+    """Strict ISO datetime -> UTC-aware datetime, or None when malformed.
+
+    An aware value whose UTC conversion would leave the supported year range
+    (e.g. ``0001-01-01T00:00:00+09:00`` or ``9999-12-31T23:59:59-09:00``) is
+    treated as unconvertible and returns ``None`` rather than raising
+    ``OverflowError``; note dates then behave as missing/malformed."""
     if not isinstance(raw, str) or len(raw) <= 10 or not _ANCHOR_RE.fullmatch(raw):
         return None
     text = raw[:-1] + "+00:00" if raw.endswith("Z") else raw
@@ -88,7 +93,10 @@ def _parse_datetime(raw: str) -> datetime | None:
         return None
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=timezone.utc)
-    return dt.astimezone(timezone.utc)
+    try:
+        return dt.astimezone(timezone.utc)
+    except OverflowError:
+        return None
 
 
 def note_utc_date(raw: Any) -> date | None:
@@ -156,7 +164,8 @@ def parse_time_anchor(value: Any) -> date | None:
         if dt is not None:
             return dt.date()
         raise ValueError(
-            "time_anchor must be an ISO date (YYYY-MM-DD) or ISO datetime string")
+            "time_anchor must be an ISO date (YYYY-MM-DD) or ISO datetime "
+            "string within the supported calendar range 0001-01-01..9999-12-31")
     raise ValueError(
         "time_anchor must be a date, datetime, ISO date/datetime string or None")
 
@@ -168,7 +177,12 @@ def anchor_date(parsed_anchor: date | None, now: datetime) -> date:
         return parsed_anchor
     if now.tzinfo is None:
         now = now.replace(tzinfo=timezone.utc)
-    return now.astimezone(timezone.utc).date()
+    try:
+        return now.astimezone(timezone.utc).date()
+    except OverflowError as exc:
+        raise ValueError(
+            "now datetime is outside the supported calendar range "
+            "0001-01-01..9999-12-31") from exc
 
 
 def validate_temporal_flag(value: Any) -> bool:
