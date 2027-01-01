@@ -143,7 +143,8 @@ def _add_undo_arguments(parser: argparse.ArgumentParser) -> None:
     _ = parser.add_argument(
         "--transaction",
         help="journaled transaction id, as printed by init --apply "
-             "(undo_transaction), an applied fold or an applied review")
+             "(undo_transaction), an applied fold, an applied review or a "
+             "curation supersede effected record")
 
 
 def _add_scope_args(parser: argparse.ArgumentParser) -> None:

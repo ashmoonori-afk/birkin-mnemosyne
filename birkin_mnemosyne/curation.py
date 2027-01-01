@@ -12,6 +12,7 @@ from .curation_contract import (
     sanitize_summary,
 )
 from .curation_gate import _dense_zone_links, validate_clamp
+from . import supersession
 from .curation_prompt import (
     build_plan_prompt,
     extract_plan,
@@ -24,7 +25,9 @@ from .vault_paths import archived_zone
 
 def _snapshot(dex: Mnemosyne) -> dict[str, dict[str, Any]]:
     return {s: {"zone": e["zone"], "type": e["type"],
-                "polarity": e["polarity"], "links": e["links"]}
+                "polarity": e["polarity"], "links": e["links"],
+                "superseded_by": e.get("superseded_by"),
+                "superseded_at": e.get("superseded_at")}
             for s, e in dex.entries().items()
             if not archived_zone(e["zone"])}
 
@@ -52,11 +55,17 @@ def evaluate_plan(vault: Path, plan: dict[str, Any], *, apply: bool = False,
     with VaultLock(vault).hold():
         if apply:
             dex.refresh()
+            # Freeze reference -> vault-relative path once for the whole plan;
+            # the gate and apply use these exact identities.
+            plan_bindings = supersession.freeze_bindings(dex.entries())
             snap = _snapshot(dex)
-            gate = validate_clamp(plan, dex, snap, now=now)
+            gate = validate_clamp(plan, dex, snap, now=now,
+                                  bindings=plan_bindings)
             accepted = _dense_zone_links(gate.accepted, snap)
         with dex.deferred_save():
-            effected = apply_plan(accepted, vault, dex) if apply else []
+            effected = (apply_plan(accepted, vault, dex, now=now,
+                                   bindings=plan_bindings)
+                        if apply else [])
     ops = plan.get("ops", [])
     return CurationOutcome(
         provider=provider, model=model,
