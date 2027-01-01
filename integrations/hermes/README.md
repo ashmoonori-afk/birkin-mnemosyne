@@ -76,9 +76,15 @@ primary agent context.
   `created_before`, `updated_after`, `updated_before` (`YYYY-MM-DD` or `null`)
   add the deterministic temporal arm and structured date filters described
   under [Temporal retrieval and date filters](#temporal-retrieval-and-date-filters-optional).
+  Optional `include_superseded` (boolean, default `false`) includes notes
+  carrying `superseded_by` state; by default ordinary recall excludes them.
+  Included stale hits carry `status: "superseded"`, `superseded_by` and
+  `superseded_at`; active hits keep their existing payload. Legacy ranked
+  prefetch uses the default exclusion.
 - `birkin_memory_get_note`: read the full body of a selected `title` and its
   current `version`, zone, type, polarity, labels, dates, tags, links, sources
-  and expiry, plus `basis`, `evidence`, `proof_count`, `generated_by`,
+  and expiry, plus `status` (`"active"` or `"superseded"`), `superseded_by`,
+  `superseded_at`, `basis`, `evidence`, `proof_count`, `generated_by`,
   `generated_at` and `provenance_valid`.
 - `birkin_memory_index`: read the resident INDEX or expand a complete `topic`
   copied from its topic map.
@@ -335,11 +341,15 @@ natural-language understanding is involved.
 - `created_after`, `created_before`, `updated_after`, `updated_before` are
   inclusive `YYYY-MM-DD` bounds on the UTC calendar date of the note's
   `created` / `updated` metadata. Labels, date bounds and visibility (archive
-  scope/`include_archive`, expiry, zone) are ANDed and applied before every
+  scope/`include_archive`, expiry, zone, and superseded state unless
+  `include_superseded=true`) are ANDed and applied before every
   lexical, semantic and temporal candidate cut, including the semantic
   engine's top-100 cut, so hidden notes cannot consume slots and hide a
   visible result. Missing or malformed note dates never
-  match a requested bound. Malformed/non-string bounds return
+  match a requested bound; offset ISO datetimes whose UTC conversion leaves
+  the supported year range (`0001-01-01T00:00:00+09:00` or
+  `9999-12-31T23:59:59-09:00`) count as missing/malformed and never crash a
+  search. Malformed/non-string bounds return
   `success: false` with a field-named error before any lookup and never broaden
   recall.
 - `temporal: true` opts into the temporal RRF leg for a small documented set of
@@ -361,14 +371,19 @@ natural-language understanding is involved.
   `time_anchor="0001-01-01"` with `yesterday` or `last week`, or
   `time_anchor="9999-12-01"` with `this month`) returns `success: false` with a
   `temporal_window` invalid-argument error before searching; it is never an
-  `OverflowError`, a wrapped date or a silent drop.
+  `OverflowError`, a wrapped date or a silent drop. An offset anchor string or
+  aware datetime whose UTC conversion leaves that range (for example
+  `0001-01-01T00:00:00+09:00` or `9999-12-31T23:59:59-09:00`) returns
+  `success: false` with a `time_anchor` error even when `temporal=false`.
 - A detected window includes active, visible notes whose `created` or `updated`
   UTC date falls inside it, ranked by newest in-window date with ties by key,
   capped like other legs. It is fused by reciprocal rank fusion
   (`TEMPORAL_WEIGHT=1.0`, equal to the lexical vote; semantic weight stays
   0.4, or 1.0 for mostly Han/kana). Exact full-lexical-cover hits stay pinned
-  ahead of temporal-only hits. Labels, zone, archive, expiry and date filters
-  still apply, so temporal-only notes cannot bypass them.
+  ahead of temporal-only hits. Labels, zone, archive, expiry, date filters and
+  default superseded exclusion still apply, so temporal-only notes cannot
+  bypass them; `include_superseded=true` returns stale history with state
+  fields.
 - When a window is detected, hits add `temporal_rank` (1-based or `null`),
   `temporal_date` (ISO date or `null`) and `temporal_window`
   (`{"start": "...", "end": "..."}`, inclusive). `max_tokens` budgets count
@@ -413,6 +428,27 @@ Returned fields, flat and identical by name to the MCP and CLI read surfaces:
 replacing a hand-written note keeps its provenance block verbatim. See the
 [main README provenance section](../../README.md#evidence-and-provenance-metadata-contract-only-zero-model)
 for the full schema rules and indentation the frontmatter parser expects.
+
+## Supersession state
+
+Curation `supersede` writes `superseded_by` (the replacement's vault-relative
+POSIX path) and `superseded_at` (UTC ISO-8601) in the stale note's frontmatter,
+keeps the readable `> Superseded by [[Title]]` marker, and optionally adds an
+additive `supersedes` list to the replacement. A legacy text-only marker is
+not state and does not hide a note. See the
+[main README supersession section](../../README.md#supersession-state-first-class-reversible-zero-model)
+for apply, gate, journal/undo and doctor details.
+
+- `birkin_memory_search` accepts `include_superseded`, a JSON boolean
+  (default `false`); non-booleans return `success: false` with an
+  `include_superseded` error before any lookup. By default notes with a valid
+  `superseded_by` are excluded from ordinary recall and from ranked prefetch.
+  Included superseded hits add `status`, `superseded_by` and `superseded_at`;
+  active hits gain no `status` field. Remaining hits keep their scores/order.
+- `birkin_memory_get_note` always reports `status` (`"active"` or
+  `"superseded"`), `superseded_by` and `superseded_at` (`null` when active).
+- A complete INDEX or handoff prefetch bundle is never stripped; INDEX
+  authors should route current notes rather than superseded ones.
 
 ## Session handoffs
 

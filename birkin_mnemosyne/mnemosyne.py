@@ -53,7 +53,7 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
-from . import frontmatter
+from . import frontmatter, supersession
 from .labels import read_labels
 from .label_values import LabelError, normalize_labels
 from .label_frontmatter import scoring_text
@@ -89,7 +89,7 @@ STALE_EFF, STALE_DAYS = 0.1, 90       # hermes curator archive tier
 MAX_ZONES = 24
 RELATED_LIMIT = 5                     # A-MEM: keep top-k small
 RELATED_QUERY_TERMS = 12
-INDEX_VERSION = 5                     # 2-3: Unicode tokenizer, stems; 4: zlib; 5: labels
+INDEX_VERSION = 6                     # 2-3: Unicode tokenizer, stems; 4: zlib; 5: labels; 6: supersession
 SCRIPT_BONUS = 0.5                    # per extra query script a note matches
 STEM_PREFIX, STEM_MIN, STEM_MARK = 5, 6, "~"   # truncation stem of long words
 INDEX_SAVE_INTERVAL = 2.0              # single-note changes save the index at most this often (s)
@@ -455,6 +455,7 @@ def _entry_from_bytes(raw: bytes, rel: str, mtime: float,
         if line and not line.startswith("#"):
             summary = line[:120]
             break
+    superseded_by, superseded_at = supersession.state_from_meta(meta)
     return {
         "title": title, "rel": rel, "zone": zone,
         "type": str(meta.get("type", "topic")),
@@ -467,6 +468,8 @@ def _entry_from_bytes(raw: bytes, rel: str, mtime: float,
         "expires_at": (str(meta["expires_at"])
                        if meta.get("expires_at") else None),
         "summary": summary,
+        "superseded_by": superseded_by,
+        "superseded_at": superseded_at,
         "mtime": mtime, "size": size,
         "doclen": _doc_length(terms), "terms": terms,
     }
@@ -1135,11 +1138,13 @@ class Mnemosyne:
             updated_before: date | None = None,
             zone: str | None = None,
             include_archive: bool = False,
+            include_superseded: bool = False,
     ) -> list[tuple[str, float]]:
         """Top ``FUSE_DEPTH`` semantic candidates that satisfy the same
         eligibility/visibility rules as the lexical arm, applied BEFORE the
-        semantic cut: labels, inclusive date bounds, archive/expiry scope and
-        the optional zone filter. The vector cache is retained in full and
+        semantic cut: labels, inclusive date bounds, archive/expiry scope, the
+        optional zone filter and superseded exclusion unless
+        ``include_superseded`` is set. The vector cache is retained in full and
         the engine ranks every indexed note so a hidden or filtered-out note
         can never consume one of the ``FUSE_DEPTH`` semantic slots."""
         sem = self._semantic_index()
@@ -1164,6 +1169,9 @@ class Mnemosyne:
                         created_before=created_before,
                         updated_after=updated_after,
                         updated_before=updated_before):
+                    return False
+                if (not include_superseded
+                        and supersession.is_superseded(entry)):
                     return False
                 return _entry_in_scope(
                     entry, zone=zone, include_archive=include_archive,
@@ -1204,6 +1212,7 @@ class Mnemosyne:
                created_before: str | None = None,
                updated_after: str | None = None,
                updated_before: str | None = None,
+               include_superseded: bool = False
                ) -> list[dict[str, Any]]:
         """BM25 × (1 + W_DYN·eff/cap + W_ZONE·zone priority), index-only.
 
@@ -1275,6 +1284,15 @@ class Mnemosyne:
         ``ValueError`` before any refresh/lookup (never an ``OverflowError``,
         wrapped date or silent drop). This is phrase recognition, not
         natural-language understanding: no unlisted wording invents a window.
+
+        Notes whose frontmatter declares a valid ``superseded_by`` path are
+        historical state: ordinary recall excludes them, and
+        ``include_superseded=True`` returns them tagged with ``status``,
+        ``superseded_by`` and ``superseded_at``. Superseded notes are excluded
+        from the lexical, semantic and temporal legs before every candidate
+        cut, like the other visibility and eligibility rules; active hits keep
+        their existing payload. Scores are computed over the full corpus as
+        before.
         """
         # A malformed label request is rejected before refresh or any other
         # index/cache lookup, so a refused search has no side effects; an
@@ -1316,7 +1334,8 @@ class Mnemosyne:
                     created_before=created_before_date,
                     updated_after=updated_after_date,
                     updated_before=updated_before_date,
-                    zone=zone, include_archive=include_archive)
+                    zone=zone, include_archive=include_archive,
+                    include_superseded=include_superseded)
             else:
                 # A test or host may replace this private seam with a legacy
                 # one-argument callable; its returned ranking is still cut and
@@ -1360,11 +1379,14 @@ class Mnemosyne:
                     notes[s], zone=zone, include_archive=include_archive,
                     expiry_today=expiry_today)
 
+            def included(s: str) -> bool:
+                return include_superseded or not supersession.is_superseded(notes[s])
+
             def searchable(s: str) -> bool:
                 """Visible AND eligible: applied before every candidate cut so
                 archived, expired, out-of-zone or filtered notes can never
                 consume a lexical, semantic or temporal candidate slot."""
-                return visible(s) and eligible(s)
+                return visible(s) and eligible(s) and included(s)
 
             # The semantic ranking was cut after applying these filters to its
             # own snapshot; guard the current snapshot too (and keep legacy
@@ -1482,6 +1504,7 @@ class Mnemosyne:
                     "summary": e["summary"], "links": e["links"],
                     "polarity": e["polarity"], "score": score,
                     "updated": e["updated"]}
+                hit.update(supersession.declared_state_fields(e))
                 if temporal_active:
                     assert window is not None
                     meta = temporal_meta.get(s)

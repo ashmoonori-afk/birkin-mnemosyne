@@ -589,8 +589,8 @@ def test_the_public_calls_are_unchanged() -> None:
         "labels: 'Iterable[str] | None' = None, temporal: 'bool' = False, "
         "time_anchor: 'date | datetime | str | None' = None, "
         "created_after: 'str | None' = None, created_before: 'str | None' = None, "
-        "updated_after: 'str | None' = None, updated_before: 'str | None' = None"
-        ") -> 'list[dict[str, Any]]'")
+        "updated_after: 'str | None' = None, updated_before: 'str | None' = None, "
+        "include_superseded: 'bool' = False) -> 'list[dict[str, Any]]'")
     assert str(inspect.signature(Mnemosyne.stats)) == (
         "(self) -> 'dict[str, int]'")
     assert str(inspect.signature(forget_note)) == (

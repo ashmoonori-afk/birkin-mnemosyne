@@ -17,7 +17,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from . import frontmatter
+from . import frontmatter, supersession
 from .evidence import declared_provenance_fields, provenance_fields_from_text
 from .label_values import LabelError, normalize_labels
 from .memory import _is_expired, _snippet
@@ -94,6 +94,10 @@ def add_notes_parsers(
     _ = search.add_argument(
         "--updated-before", dest="updated_before", default=None,
         help="inclusive upper bound YYYY-MM-DD on updated UTC date")
+    _ = search.add_argument(
+        "--include-superseded", dest="include_superseded", action="store_true",
+        help="also return notes carrying superseded_by state (tagged "
+        "status=superseded); default excludes stale facts")
     listed = commands.add_parser(
         "list", help="list notes newest first as JSON", allow_abbrev=False,
     )
@@ -225,7 +229,8 @@ def _search(dex: Mnemosyne, args: argparse.Namespace,
                           created_after=args.created_after,
                           created_before=args.created_before,
                           updated_after=args.updated_after,
-                          updated_before=args.updated_before)
+                          updated_before=args.updated_before,
+                          include_superseded=args.include_superseded)
     except TemporalWindowError as exc:
         # e.g. an extreme --anchor whose temporal phrase window leaves the
         # supported calendar range.
@@ -244,6 +249,7 @@ def _search(dex: Mnemosyne, args: argparse.Namespace,
             "snippet": _snippet(body, terms),
             "related": [slug(title) for title in hit["links"][:3]],
             **declared_provenance_fields(text),
+            **supersession.declared_state_fields(hit),
         }
         if "temporal_rank" in hit:
             entry["temporal_rank"] = hit["temporal_rank"]
@@ -290,7 +296,8 @@ def _list(dex: Mnemosyne, args: argparse.Namespace,
                       "type": entry["type"], "zone": entry["zone"] or "inbox",
                       "polarity": entry["polarity"],
                       "labels": entry.get("labels", []),
-                      "updated": entry["updated"]})
+                      "updated": entry["updated"],
+                      **supersession.declared_state_fields(entry)})
         rels[key] = entry["rel"]
         for label in normalized:
             label_counts[label] = label_counts.get(label, 0) + 1
@@ -327,4 +334,5 @@ def _show(dex: Mnemosyne, args: argparse.Namespace,
                    "updated": meta["updated"],
                    "expires_at": meta.get("expires_at"),
                    "body": body.strip(),
+                   **supersession.state_fields_from_text(text),
                    **provenance_fields_from_text(text)})

@@ -42,7 +42,7 @@ from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 from urllib.parse import parse_qs, quote, urlencode
 
-from . import frontmatter
+from . import frontmatter, supersession
 from . import mnemosyne as _engine
 from .curation import _snapshot
 from .curation_contract import PLAN_VERSION
@@ -240,6 +240,7 @@ class MemoryStore(Protocol):
                created_before: str | None = None,
                updated_after: str | None = None,
                updated_before: str | None = None,
+               include_superseded: bool = False,
                ) -> list[dict[str, Any]]:
         """Ranked hits, exactly as :meth:`Mnemosyne.search` gives them."""
         ...
@@ -311,6 +312,7 @@ class FileStore:
                created_before: str | None = None,
                updated_after: str | None = None,
                updated_before: str | None = None,
+               include_superseded: bool = False,
                ) -> list[dict[str, Any]]:
         return self.dex.search(query, limit=limit, zone=zone,
                                include_archive=include_archive, now=now,
@@ -319,7 +321,8 @@ class FileStore:
                                created_after=created_after,
                                created_before=created_before,
                                updated_after=updated_after,
-                               updated_before=updated_before)
+                               updated_before=updated_before,
+                               include_superseded=include_superseded)
 
     def correct(self, key: str, body: str, *, source: Source | None,
                 expected_version: int | None = None,
@@ -429,7 +432,7 @@ CREATE TABLE IF NOT EXISTS outbox (
 _USE_FIELDS = ("strength", "stability", "access_count", "last_access")
 _ENTRY_COLUMNS = ("id, key, rel, title, zone, type, tags, labels, links, "
                   "created, updated, confidence, polarity, expires_at, "
-                  "summary, doclen, changed_ms, length(doc)")
+                  "summary, doclen, changed_ms, length(doc), doc")
 _CONTENDED = frozenset(
     code for name in ("EAGAIN", "EWOULDBLOCK", "EACCES", "EDEADLK", "EDEADLOCK")
     if (code := getattr(errno, name, None)) is not None)
@@ -629,10 +632,12 @@ class SqliteStore:
         with self._txn() as db:
             for (mid, key, rel, title, zone, kind, tags, labels, links,
                  created, updated, confidence, polarity, expires_at, summary,
-                 doclen, changed_ms, size) in db.execute(
+                 doclen, changed_ms, size, doc) in db.execute(
                     f"SELECT {_ENTRY_COLUMNS} FROM memories ORDER BY id"):
                 terms: dict[str, int] = {}
                 by_id[mid] = terms
+                by, at = supersession.state_from_text(
+                    bytes(doc).decode("utf-8-sig", errors="replace"))
                 notes[key] = {
                     "title": title, "rel": rel, "zone": zone, "type": kind,
                     "tags": json.loads(tags), "labels": json.loads(labels),
@@ -640,7 +645,8 @@ class SqliteStore:
                     "updated": updated, "confidence": confidence,
                     "polarity": polarity, "expires_at": expires_at,
                     "summary": summary, "mtime": changed_ms / 1000.0,
-                    "size": size, "doclen": doclen, "terms": terms}
+                    "size": size, "doclen": doclen, "terms": terms,
+                    "superseded_by": by, "superseded_at": at}
             for mid, term, tf in db.execute(
                     "SELECT memory_id, term, tf FROM terms "
                     "ORDER BY memory_id, ord"):
@@ -814,6 +820,7 @@ class SqliteStore:
                created_before: str | None = None,
                updated_after: str | None = None,
                updated_before: str | None = None,
+               include_superseded: bool = False,
                ) -> list[dict[str, Any]]:
         with self._mutex:
             return self._engine.search(
@@ -821,7 +828,8 @@ class SqliteStore:
                 now=now, expansions=expansions, labels=labels,
                 temporal=temporal, time_anchor=time_anchor,
                 created_after=created_after, created_before=created_before,
-                updated_after=updated_after, updated_before=updated_before)
+                updated_after=updated_after, updated_before=updated_before,
+                include_superseded=include_superseded)
 
     def correct(self, key: str, body: str, *, source: Source | None,
                 expected_version: int | None = None,
@@ -1150,6 +1158,7 @@ class ReadOnlySqliteStore:
                created_before: str | None = None,
                updated_after: str | None = None,
                updated_before: str | None = None,
+               include_superseded: bool = False,
                ) -> list[dict[str, Any]]:
         """Ranked hits with the same fields as :meth:`SqliteStore.recall`."""
         with self._mutex:
@@ -1164,7 +1173,8 @@ class ReadOnlySqliteStore:
                         created_after=created_after,
                         created_before=created_before,
                         updated_after=updated_after,
-                        updated_before=updated_before)
+                        updated_before=updated_before,
+                        include_superseded=include_superseded)
             except sqlite3.Error as exc:
                 raise StoreError(f"{self.path}: cannot read store: "
                                  f"{exc}") from exc

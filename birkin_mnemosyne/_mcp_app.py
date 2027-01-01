@@ -20,7 +20,7 @@ from mcp.shared.exceptions import MCPError
 from mcp.types import INTERNAL_ERROR, ToolAnnotations
 from pydantic import BaseModel, Field
 
-from . import __version__, frontmatter
+from . import __version__, frontmatter, supersession
 from ._mcp_handoffs import register_handoff_tools
 from .capacity import DEFAULT_BUDGET, CapacityBudget, capacity_report
 from .consolidation import Answer, Choice, Consolidation, NoteSnapshot, RetireChoice
@@ -333,6 +333,10 @@ def create_server(vault: Path, *, evidence_required: bool = False,
         updated_before: Annotated[str | None, Field(
             strict=True, pattern=DATE_FILTER_PATTERN,
             description="inclusive upper bound YYYY-MM-DD on updated date")] = None,
+        include_superseded: Annotated[bool, Field(
+            description="include notes carrying superseded_by state "
+            "(default false = ordinary recall excludes stale facts; "
+            "included hits carry status, superseded_by, superseded_at)")] = False,
     ) -> dict[str, Any]:
         """Search memory notes (BM25 + usage decay + zone priority).
 
@@ -381,7 +385,11 @@ def create_server(vault: Path, *, evidence_required: bool = False,
         `ToolError` (the core `ValueError`) before any refresh or search.
 
         Returns ranked hits with a snippet around the matched terms. Searching
-        does not count as using a note; memory_get_note does."""
+        does not count as using a note; memory_get_note does. Ordinary recall
+        excludes notes whose frontmatter declares a valid superseded_by path,
+        and ranks the remaining notes as before; pass include_superseded=true
+        to inspect them (tagged with status="superseded", superseded_by and
+        superseded_at). Active hits keep their existing payload."""
         try:
             wanted = normalize_labels(labels) if labels is not None else None
         except LabelError as exc:
@@ -409,7 +417,8 @@ def create_server(vault: Path, *, evidence_required: bool = False,
                 created_after=created_after,
                 created_before=created_before,
                 updated_after=updated_after,
-                updated_before=updated_before)
+                updated_before=updated_before,
+                include_superseded=include_superseded)
         except TemporalWindowError as exc:
             # e.g. a recognised temporal phrase whose window arithmetic falls
             # outside 0001-01-01..9999-12-31 for an extreme time_anchor.
@@ -428,6 +437,7 @@ def create_server(vault: Path, *, evidence_required: bool = False,
                 "snippet": _snippet(body, terms),
                 "related": [slug(t) for t in h["links"][:3]],
                 **declared_provenance_fields(text),
+                **supersession.declared_state_fields(h),
             }
             if "temporal_rank" in h:
                 entry["temporal_rank"] = h["temporal_rank"]
@@ -451,7 +461,9 @@ def create_server(vault: Path, *, evidence_required: bool = False,
         """Read one note in full (frontmatter + body) and its version.
 
         Reading marks the note as used, which strengthens it in future
-        ranking. Pass `version` back as expected_version to replace it."""
+        ranking. Pass `version` back as expected_version to replace it.
+        Always reports status ("active" or "superseded"), superseded_by and
+        superseded_at (null for an active note)."""
         key, meta = _require_note(note)
         try:
             fm, body, text = _read(meta)
@@ -470,6 +482,7 @@ def create_server(vault: Path, *, evidence_required: bool = False,
                 "sources": fm.get("sources") or [],
                 "updated": meta["updated"],
                 "expires_at": meta.get("expires_at"), "body": body.strip(),
+                **supersession.state_fields_from_text(text),
                 **provenance_fields_from_text(text)}
 
     @server.tool(annotations=_READ)
@@ -487,7 +500,10 @@ def create_server(vault: Path, *, evidence_required: bool = False,
 
         `labels` (AND) filters eligibility before pagination; `label_counts`
         counts every eligible note's stored labels, not just the returned
-        page. Empty or omitted filters keep totals and ordering unchanged."""
+        page. Empty or omitted filters keep totals and ordering unchanged.
+        Non-archived superseded notes stay listed for inspection and carry
+        declared-only status, superseded_by and superseded_at; active entries
+        keep their existing payload."""
         try:
             wanted = (frozenset(normalize_labels(labels))
                       if labels is not None else None)
@@ -517,7 +533,8 @@ def create_server(vault: Path, *, evidence_required: bool = False,
             notes.append({"slug": s, "title": e["title"], "type": e["type"],
                           "zone": e["zone"] or "inbox",
                           "polarity": e["polarity"], "updated": e["updated"],
-                          "labels": e.get("labels", [])})
+                          "labels": e.get("labels", []),
+                          **supersession.declared_state_fields(e)})
             rels[s] = e["rel"]
             for label in normalized:
                 label_counts[label] = label_counts.get(label, 0) + 1
@@ -729,7 +746,12 @@ def create_server(vault: Path, *, evidence_required: bool = False,
                               "zone; the executor links notes co-placed in "
                               "a touched zone",
                     "link": "{op, a, b}: two related notes",
-                    "supersede": "{op, stale, by}: stale is replaced by `by`",
+                    "supersede": "{op, stale, by}: stale is replaced by `by`; "
+                                 "records superseded_by (replacement vault-relative "
+                                 "path) and superseded_at in frontmatter, hides "
+                                 "stale from ordinary recall, and journals both "
+                                 "notes for reversible undo (self, duplicate, "
+                                 "archived target and cycles refused)",
                     "archive": "{op, slug}: soft-forget an obsolete note "
                                "(capped per call; protected notes refused)"}}
 
@@ -742,7 +764,13 @@ def create_server(vault: Path, *, evidence_required: bool = False,
         """Validate a CurationPlan/1 with the deterministic safety gate and
         optionally apply it. Unknown slugs, bad zones, protected notes and
         archives over the per-call cap are dropped with a reason; nothing is
-        ever deleted. apply=true re-validates against the current vault."""
+        ever deleted. apply=true re-validates against the current vault.
+        An applied supersede records superseded_by (the replacement's
+        vault-relative path) and superseded_at on the stale note, keeps the
+        human-readable marker and reciprocal link, and journals both exact
+        originals; its effected record carries transaction_id for
+        memory_review_undo. Self, duplicate, archived-target and cyclic
+        supersedes are refused without writing."""
         with lock.hold():
             out = evaluate_plan(vault, plan.model_dump(), apply=apply)
             if apply:
@@ -843,17 +871,20 @@ def create_server(vault: Path, *, evidence_required: bool = False,
             except (OSError, UnicodeError, ValueError) as exc:
                 raise _review_failure(exc, vault) from exc
 
-    @server.tool(annotations=_mutating("Undo review answer", destructive=True))
+    @server.tool(annotations=_mutating("Undo review or curation transaction", destructive=True))
     def memory_review_undo(
-        transaction_id: Annotated[str, Field(description="Transaction ID from memory_review_apply")],
+        transaction_id: Annotated[str, Field(
+            description="Transaction ID from memory_review_apply or a "
+            "curation supersede effected record")],
         confirm: Annotated[bool, Field(description="True to restore; false makes no changes")] = False,
     ) -> dict[str, Any]:
-        """Undo a memory_review_apply transaction and restore byte-exact originals.
+        """Undo a memory_review_apply or curation supersede transaction and
+        restore byte-exact originals.
 
         Without confirmation, this only echoes the transaction ID and does not
         check whether undo is possible. With confirmation, if any edited file
-        has changed since the transaction, the call errors without restoring
-        any files."""
+        (stale or replacement) has changed since the transaction, the call
+        errors without restoring any files."""
         if not confirm:
             return {"dry_run": True, "transaction_id": transaction_id}
         try:

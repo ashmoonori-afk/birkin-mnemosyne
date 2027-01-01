@@ -50,7 +50,9 @@ def write_note(vault: Path, slug: str, body: str, *,
                labels: list[str] | None = None,
                expires_at: str | None = None,
                title: str | None = None,
-               source: str | None = None) -> Path:
+               source: str | None = None,
+               superseded_by: str | None = None,
+               superseded_at: str | None = None) -> Path:
     header = [f"title: {title or slug}"]
     if created is not None:
         header.append(f"created: {created}")
@@ -62,6 +64,10 @@ def write_note(vault: Path, slug: str, body: str, *,
         header.append(f"expires_at: {expires_at}")
     if source is not None:
         header.append(f'sources: ["{source}"]')
+    if superseded_by is not None:
+        header.append(f"superseded_by: {superseded_by}")
+    if superseded_at is not None:
+        header.append(f"superseded_at: {superseded_at}")
     parent = vault / zone if zone else vault
     parent.mkdir(parents=True, exist_ok=True)
     path = parent / f"{slug}.md"
@@ -1120,6 +1126,39 @@ def test_hidden_notes_do_not_consume_lexical_candidate_slots(
     assert temporal_hits[0]["temporal_rank"] == 1
 
 
+def test_superseded_notes_do_not_consume_temporal_or_lexical_candidate_slots(
+        tmp_path):
+    write_note(tmp_path, "current-note", "binary active only",
+               created="2026-10-11", updated="2026-10-11", title="Current note")
+    for i in range(35):
+        write_note(tmp_path, f"stale-{i:02d}", "today today today",
+                   created="2026-10-11", updated="2026-10-11",
+                   title=f"Stale {i}",
+                   superseded_by="knowledge/current-note.md",
+                   superseded_at="2026-10-11T12:00:00+00:00")
+    dex = mnemosyne.Mnemosyne(tmp_path)
+    # Default recall excludes superseded notes before lexical, semantic and
+    # temporal cuts; the active temporal-only note must still be returned.
+    assert dex.search("today", now=NOW, limit=10) == []
+    temporal = dex.search("today", now=NOW, temporal=True,
+                          time_anchor=ANCHOR, limit=10)
+    assert slugs(temporal) == ["current-note"]
+    assert temporal[0]["temporal_rank"] == 1
+    assert "status" not in temporal[0]
+    # include_superseded returns the history tagged with declared state fields.
+    history = dex.search("today", now=NOW, temporal=True, time_anchor=ANCHOR,
+                         include_superseded=True, limit=40)
+    stale_hits = [hit for hit in history if hit["slug"].startswith("stale-")]
+    # The stale notes are now eligible full-lexical-cover hits and stay pinned
+    # within the CAND window; every returned one is tagged as superseded.
+    assert stale_hits and len(stale_hits) == len(history)
+    assert all(hit["status"] == "superseded"
+               and hit["superseded_by"] == "knowledge/current-note.md"
+               and hit["superseded_at"] == "2026-10-11T12:00:00+00:00"
+               for hit in stale_hits)
+    assert all("temporal_window" in hit for hit in history)
+
+
 # -- review regressions: semantic ranking filters before its top cut ---------
 
 
@@ -1190,6 +1229,7 @@ def test_semantic_ranking_applies_date_bounds_before_its_top_cut(tmp_path):
     ("expired", {}),
     ("zone", {"zone": "work"}),
     ("label", {"labels": ["project:recent"]}),
+    ("superseded", {}),
 ])
 def test_semantic_ranking_applies_visibility_zone_and_labels_before_its_top_cut(
         tmp_path, hidden, search_kwargs):
@@ -1203,6 +1243,9 @@ def test_semantic_ranking_applies_visibility_zone_and_labels_before_its_top_cut(
             kwargs["zone"] = "other"
         elif hidden == "label":
             kwargs["labels"] = ["project:old"]
+        elif hidden == "superseded":
+            kwargs["superseded_by"] = "knowledge/replacement.md"
+            kwargs["superseded_at"] = "2026-01-02T00:00:00+00:00"
         write_note(tmp_path, f"old-{i:03d}", "opaque old body",
                    created="2025-01-01", updated="2025-01-01", **kwargs)
     target_kwargs: dict[str, object] = {}
@@ -1215,11 +1258,17 @@ def test_semantic_ranking_applies_visibility_zone_and_labels_before_its_top_cut(
     dex = mnemosyne.Mnemosyne(tmp_path, semantic=False)
     fake = _SliceSemantic()
     dex._semantic_index = lambda: fake
-    if hidden in {"archive", "expired"}:
+    if hidden in {"archive", "expired", "superseded"}:
         # These notes are hidden in the default scope, so filtering them
         # before the semantic cut leaves the recent target in the top list.
         assert slugs(dex.search("semanticonly", now=NOW, limit=5)) == [
             "recent-match"]
+        if hidden == "superseded":
+            included = dex.search("semanticonly", now=NOW, limit=5,
+                                  include_superseded=True)
+            assert len(included) == 5
+            assert all(hit["slug"].startswith("old-")
+                       and hit["status"] == "superseded" for hit in included)
     elif hidden in {"zone", "label"}:
         # These old notes are visible in an unfiltered search and, without
         # the explicit filter, fill the semantic top-100 list before the
