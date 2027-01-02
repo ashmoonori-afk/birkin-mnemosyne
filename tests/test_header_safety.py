@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
 
 import pytest
@@ -327,6 +328,179 @@ def test_multiline_comments_and_hashtag_lists_preserve_following_fields():
     assert frontmatter.parse('---\nitems: [\n  ["say \\"a, b\\""],\n  ["c"]\n  ]\n---\n')[0] == {
         "items": [['say "a, b"'], ["c"]],
     }
+
+
+@pytest.mark.parametrize("header, field, expected", [
+    ("tags: [work, # urgent]", "tags", ["work", "# urgent"]),
+    ("tags: [work, ##x]", "tags", ["work", "##x"]),
+    ("tags: [work, #a, b # note]", "tags", ["work", "#a", "b # note"]),
+    ("tags: [work, # urgent] # trailing", "tags", ["work", "# urgent"]),
+    ('tags: [work, #urgent, "D:\\dir\\"]', "tags", ["work", "#urgent", "D:\\dir\\"]),
+    ('tags: [work, #urgent, "D:\\dir\\"] # trailing', "tags", ["work", "#urgent", "D:\\dir\\"]),
+    ('tags: ["D:\\dir\\"] # comment ]', "tags", ["D:\\dir\\"]),
+    ("related: [[Note A # part]]", "related", [["Note A # part"]]),
+    ("related: [[Note A # part]] # trailing", "related", [["Note A # part"]]),
+])
+def test_balanced_flow_lists_with_hash_variants_keep_text(tmp_path, header, field, expected):
+    meta, _ = frontmatter.parse(f"---\n{header}\n---\n")
+    assert meta == {field: expected}
+    if field == "tags":
+        memory, note = _vault(tmp_path, f"---\ntitle: Plan\n{header}\n---\nOne.\n".encode())
+        memory.write_note("Plan", "Two.", append=True)
+        after = frontmatter.parse(note.read_text(encoding="utf-8"), strict=True)[0]
+        assert after["tags"] == expected
+
+
+@pytest.mark.parametrize("tags_line, expected_tags", [
+    ("tags: [work, # urgent]", ["work", "# urgent"]),
+    ('tags: [work, #urgent, "D:\\dir\\"]', ["work", "#urgent", "D:\\dir\\"]),
+])
+@pytest.mark.parametrize("append", [True, False])
+def test_balanced_hash_and_legacy_lists_keep_indented_polarity(tmp_path, tags_line, expected_tags, append):
+    raw = f"---\ntitle: Plan\n{tags_line}\n  polarity: negative\n---\nOne.\n".encode()
+    memory, note = _vault(tmp_path, raw)
+    memory.write_note("Other", "Two active notes allow an archive.")
+    memory.write_note("Plan", "Two.", append=append)
+    after = frontmatter.parse(note.read_text(encoding="utf-8"), strict=True)[0]
+    assert after["tags"] == expected_tags
+    assert after["polarity"] == "negative"
+    res = forget_note(memory.dex, "plan", confirm=True)
+    assert not res["allowed"] and not res["archived"]
+    assert res["dropped"][0]["reason"] == "protected note"
+
+
+def test_indented_sibling_fields_are_not_swallowed_by_flow_lists(tmp_path):
+    # Space-less `key:value` sibling after balanced hashtag list
+    raw_ver = b"---\ntitle: Plan\ntags: [work, #urgent]\n  version:2\n  polarity: negative\n---\nOne.\n"
+    parsed = frontmatter.parse(raw_ver.decode("utf-8"), strict=True)[0]
+    assert (parsed["tags"], parsed["version"], parsed["polarity"]) == (["work", "#urgent"], 2, "negative")
+    sub1 = tmp_path / "ver"
+    sub1.mkdir()
+    mem1, note1 = _vault(sub1, raw_ver)
+    mem1.write_note("Other", "Two active notes allow an archive.")
+    mem1.write_note("Plan", "Two.", append=True)
+    after1 = frontmatter.parse(note1.read_text(encoding="utf-8"), strict=True)[0]
+    assert (after1["tags"], after1["version"], after1["polarity"]) == (["work", "#urgent"], 3, "negative")
+    res1 = forget_note(mem1.dex, "plan", confirm=True)
+    assert not res1["allowed"] and not res1["archived"]
+
+    # Unclosed outer bracket followed by indented sibling field
+    raw_open = b"---\ntitle: Plan\ntags: [[work, #urgent]\n  polarity: negative\n---\nOne.\n"
+    parsed_open = frontmatter.parse(raw_open.decode("utf-8"), strict=True)[0]
+    assert parsed_open["polarity"] == "negative"
+    assert parsed_open["tags"] == ["[work, #urgent"]
+    sub2 = tmp_path / "open"
+    sub2.mkdir()
+    mem2, note2 = _vault(sub2, raw_open)
+    mem2.write_note("Other", "Two active notes allow an archive.")
+    mem2.write_note("Plan", "Two.", append=True)
+    after2 = frontmatter.parse(note2.read_text(encoding="utf-8"), strict=True)[0]
+    assert after2["polarity"] == "negative"
+    res2 = forget_note(mem2.dex, "plan", confirm=True)
+    assert not res2["allowed"] and not res2["archived"]
+
+    # Unclosed outer bracket without `#`, and multiline open list followed by sibling fields
+    assert frontmatter.parse("---\nrelated: [[Note A]\n  sibling: keep\n---\n")[0] == {
+        "related": ["[Note A"], "sibling": "keep",
+    }
+    assert frontmatter.parse(
+        "---\ntags: [\n  work,\n  urgent\n  polarity: negative\n---\n")[0]["polarity"] == "negative"
+    assert frontmatter.parse(
+        "---\ntags: [\n  work,\n  # note\n  version:2\n  polarity: negative\n---\n")[0] == {
+        "tags": "[ work,", "version": 2, "polarity": "negative",
+    }
+
+
+def test_labels_inspect_agrees_with_parser_on_indented_hash_and_legacy_quotes(tmp_path):
+    # Indented `#bar]` continuation must be treated as multiline and refused before writing.
+    raw_multi = b"---\ntitle: Plan\nlabels: [topic:foo\n  #bar]\nexpires_at: 2030-01-01\n---\nOne.\n"
+    assert label_frontmatter.inspect(raw_multi).labels_multiline is True
+    edited, warning = label_frontmatter.apply_label_edit(raw_multi, '["topic:a"]')
+    assert edited == raw_multi and warning is not None
+    sub1 = tmp_path / "multi"
+    sub1.mkdir()
+    mem1, note1 = _vault(sub1, raw_multi)
+    with pytest.raises(LabelError):
+        mem1.write_note("Plan", "Two.", append=True)
+    assert note1.read_bytes() == raw_multi
+
+    # Single-line legacy backslash-quoted labels list followed by indented polarity must succeed.
+    raw_legacy = b'---\ntitle: Plan\nlabels: ["path:D:\\dir\\"]\n  polarity: negative\n---\nOne.\n'
+    assert label_frontmatter.inspect(raw_legacy).labels_multiline is False
+    sub2 = tmp_path / "legacy"
+    sub2.mkdir()
+    mem2, note2 = _vault(sub2, raw_legacy)
+    mem2.write_note("Other", "Two active notes allow an archive.")
+    mem2.write_note("Plan", "Two.", append=True)
+    after = frontmatter.parse(note2.read_text(encoding="utf-8"), strict=True)[0]
+    assert after["labels"] == ["path:D:\\dir\\"]
+    assert after["polarity"] == "negative"
+    res = forget_note(mem2.dex, "plan", confirm=True)
+    assert not res["allowed"] and not res["archived"]
+
+
+def test_block_list_hash_items_and_quoted_mapping_keys(tmp_path):
+    # Bare `- # note` stays text like main (never `"None"`), and explicit `null` is dropped on rewrite.
+    raw_hash = b"---\ntitle: Plan\ntags:\n  - # note\n  - work\n---\nOne.\n"
+    assert frontmatter.parse(raw_hash.decode("utf-8"), strict=True)[0]["tags"] == ["# note", "work"]
+    sub1 = tmp_path / "hash_item"
+    sub1.mkdir()
+    mem1, note1 = _vault(sub1, raw_hash)
+    mem1.write_note("Plan", "Two.", append=True)
+    assert frontmatter.parse(note1.read_text(encoding="utf-8"), strict=True)[0]["tags"] == ["# note", "work"]
+
+    raw_null = b"---\ntitle: Plan\ntags:\n  - null\n  - work\n---\nOne.\n"
+    sub2 = tmp_path / "null_item"
+    sub2.mkdir()
+    mem2, note2 = _vault(sub2, raw_null)
+    mem2.write_note("Plan", "Two.", append=True)
+    assert frontmatter.parse(note2.read_text(encoding="utf-8"), strict=True)[0]["tags"] == ["work"]
+
+    # Quoted mapping key in a block list (`- "name": value` + sibling keys) parses cleanly.
+    raw_qmap = (
+        b'---\ntitle: Plan\nmeta:\n  - "name": value\n    other: 2\n'
+        b"polarity: negative\n---\nOne.\n"
+    )
+    parsed = frontmatter.parse(raw_qmap.decode("utf-8"), strict=True)[0]
+    assert parsed["meta"] == [{'"name"': "value", "other": 2}]
+    assert parsed["polarity"] == "negative"
+    sub3 = tmp_path / "qmap"
+    sub3.mkdir()
+    mem3, note3 = _vault(sub3, raw_qmap)
+    mem3.write_note("Other", "Two active notes allow an archive.")
+    mem3.write_note("Plan", "Two.", append=True)
+    after3 = frontmatter.parse(note3.read_text(encoding="utf-8"), strict=True)[0]
+    assert after3["meta"] == [{'"name"': "value", "other": 2}]
+    assert after3["polarity"] == "negative"
+    res3 = forget_note(mem3.dex, "plan", confirm=True)
+    assert not res3["allowed"] and not res3["archived"]
+
+    # Single-quoted mapping keys and colons inside quoted keys vs quoted string items with colons.
+    assert frontmatter.parse(
+        "---\nmeta:\n  - 'name': value\n    other: 2\n  - \"a: b\": v2\n    other: 3\n---\n",
+        strict=True,
+    )[0]["meta"] == [{"'name'": "value", "other": 2}, {'"a: b"': "v2", "other": 3}]
+    assert frontmatter.parse(
+        "---\ntags:\n  - 'a: b' # comment\n  - \"c: d\" # comment\n---\n",
+        strict=True,
+    )[0]["tags"] == ["a: b", "c: d"]
+
+
+def test_long_flow_list_parses_in_linear_time():
+    for line, expected_len in (("  # note", 1), ("  # note ]", 1), ("  item,", 4001)):
+        doc = "---\ntags: [\n" + (line + "\n") * 4000 + "  x]\n---\nBody\n"
+        t0 = time.process_time()
+        meta, _ = frontmatter.parse(doc, strict=True)
+        elapsed = time.process_time() - t0
+        assert len(meta["tags"]) == expected_len
+        assert meta["tags"][-1] == "x"
+        # Linear O(N) takes a few ms of CPU; quadratic O(N^2) exceeded 400-700 ms on 4,000 lines.
+        assert elapsed < 0.25, f"{line!r} took {elapsed:.3f}s CPU"
+    # Verify label_frontmatter.inspect stays linear too.
+    raw = ("---\nlabels: [\n" + "  # note\n" * 4000 + "  topic:x]\n---\nBody\n").encode()
+    t0 = time.process_time()
+    assert label_frontmatter.inspect(raw).labels_multiline is True
+    assert time.process_time() - t0 < 0.25
 
 
 def test_updates_keep_every_comment_line_once(tmp_path):

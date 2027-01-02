@@ -73,7 +73,7 @@ def _has_closing_single_quote(s: str, start_idx: int, *, flow: bool) -> bool:
                 j += 2
                 continue
             after = s[j + 1] if j + 1 < n else ""
-            if not after or after in " \t" or (flow and after in ",]"):
+            if not after or after in " \t" or (not flow and after == ":") or (flow and after in ",]"):
                 return True
             return False
         j += 1
@@ -136,6 +136,8 @@ def _without_comment(s: str, *, flow: bool = False) -> str:
 
 
 def _flow_depth(s: str, initial: int = 0) -> int:
+    if "[" not in s and "]" not in s:
+        return initial
     depth = initial
     for _, ch in _unquoted(s, flow=True):
         if ch == "[":
@@ -145,8 +147,110 @@ def _flow_depth(s: str, initial: int = 0) -> int:
     return depth
 
 
-def _close_flow_with_hashtags(s: str, initial_depth: int = 0) -> str | None:
-    """Strip a trailing comment after balanced `]` while preserving `#tag` items."""
+def _flow_depth_state(s: str) -> tuple[int, bool, int]:
+    """Return ``(unquoted_delta, ended_in_dquote, fallback_delta)`` for one line."""
+    if "[" not in s and "]" not in s and '"' not in s:
+        return 0, False, 0
+    quote, esc, start = "", False, True
+    delta = 0
+    unclosed_start = -1
+    for i, ch in enumerate(s):
+        if quote:
+            if esc:
+                esc = False
+            elif (quote == '"' and ch == "\\") or (quote == "'" and s.startswith("''", i)):
+                esc = True
+            elif ch == quote:
+                quote = ""
+                unclosed_start = -1
+        elif start and ch == '"':
+            quote, start, unclosed_start = ch, False, i
+        elif start and ch == "'" and _has_closing_single_quote(s, i, flow=True):
+            quote, start = ch, False
+        else:
+            if ch not in " \t":
+                start = ch in "[,"
+            if ch == "[":
+                delta += 1
+            elif ch == "]":
+                delta -= 1
+    if quote == '"':
+        tail = s[unclosed_start:]
+        return delta, True, delta + tail.count("[") - tail.count("]")
+    return delta, False, delta
+
+
+def _first_unquoted_colon(s: str) -> int:
+    """Index of the first unquoted ``:`` before any inline comment, or -1."""
+    if ":" not in s:
+        return -1
+    for i, ch in _unquoted(s, flow=False):
+        if ch == "#" and (i == 0 or s[i - 1] in " \t"):
+            return -1
+        if ch == ":":
+            return i if s[:i].strip() else -1
+    return -1
+
+
+def _find_mapping_colon(s: str) -> int:
+    """Index of the first unquoted ``:`` starting a block-list item mapping, or -1."""
+    colon = _first_unquoted_colon(s)
+    if colon < 0:
+        return -1
+    after = s[colon + 1:colon + 2]
+    return colon if (not after or after in " \t") else -1
+
+
+def _is_sibling_field(stripped: str) -> bool:
+    """True when an indented line is a sibling mapping entry or block list item."""
+    if not stripped or stripped.startswith(("#", "]", "[", ",")):
+        return False
+    if stripped.startswith("- ") or stripped == "-":
+        return True
+    colon = _first_unquoted_colon(stripped)
+    if colon < 0:
+        return False
+    val = stripped[colon + 1:]
+    if val.startswith("//"):
+        return False
+    val_clean = _without_comment(val.strip(), flow=True)
+    if _flow_depth(val_clean) < 0:
+        return False
+    if val and val[0] not in " \t" and val_clean.endswith(","):
+        return False
+    return True
+
+
+def _line_continues_flow(line: str) -> bool:
+    """True when a non-blank, non-comment line continues an open flow list."""
+    stripped = line.strip()
+    if stripped.startswith("]"):
+        return True
+    if not line[:1].isspace():
+        return False
+    return not _is_sibling_field(stripped)
+
+
+def _close_legacy_quoted_list(s: str) -> str | None:
+    """Return a legacy backslash-quoted list (without any trailing comment
+    after ``]``), or ``None`` if ``s`` is not one."""
+    out = s.rstrip()
+    pos = out.find("]")
+    while pos > 0:
+        tail = out[pos + 1:]
+        if tail and tail[0] in " \t" and tail.lstrip(" \t").startswith("#"):
+            candidate = out[:pos + 1]
+            if '\\"' in candidate and _is_legacy_quoted_list(candidate):
+                return candidate
+        pos = out.find("]", pos + 1)
+    if out.endswith("]") and _is_legacy_quoted_list(out):
+        return out
+    return None
+
+
+def _close_balanced_flow(s: str, initial_depth: int = 0) -> str | None:
+    """Keep a balanced flow list closing on this line, stripping only a
+    trailing comment after the closing ``]``."""
     depth = initial_depth
     saw_close = False
     for i, ch in _unquoted(s, flow=True):
@@ -154,10 +258,6 @@ def _close_flow_with_hashtags(s: str, initial_depth: int = 0) -> str | None:
             if depth == 0:
                 out = s[:i].rstrip()
                 return out if saw_close and out.endswith("]") else None
-            # Only treat `#...` inside brackets as a hashtag when not `# ` / `##`.
-            nxt = s[i + 1:i + 2]
-            if not nxt or nxt in " \t#":
-                return None
         elif ch == "[":
             depth += 1
         elif ch == "]":
@@ -166,28 +266,11 @@ def _close_flow_with_hashtags(s: str, initial_depth: int = 0) -> str | None:
             if depth < 0:
                 return None
     out = s.rstrip()
-    return out if depth == 0 and saw_close and out.endswith("]") else None
-
-
-def _has_flow_continuation(lines: list[str], start: int) -> bool:
-    """True when the next content line continues a multiline flow list."""
-    for j in range(start, len(lines)):
-        line = lines[j]
-        stripped = line.strip()
-        if not stripped or stripped.startswith("#"):
-            continue
-        if stripped.startswith("]"):
-            return True
-        if not line[:1].isspace():
-            return False
-        if stripped.startswith("- ") or stripped == "-":
-            return False
-        key, sep, val = stripped.partition(":")
-        if (sep and key.strip() and not stripped.startswith("[")
-                and (not val or val[0] in " \t") and _without_comment(key) == key):
-            return _flow_depth(_without_comment(val.strip(), flow=True)) < 0
-        return True
-    return False
+    if depth == 0 and saw_close and out.endswith("]"):
+        return out
+    if initial_depth == 0 and '"' in s:
+        return _close_legacy_quoted_list(s)
+    return None
 
 
 def _strip_inline_comment(raw: str, *, flow: bool = False) -> str:
@@ -250,13 +333,42 @@ def _is_legacy_quoted_list(s: str) -> bool:
 def _read_value(lines: list[str], i: int, value: str) -> tuple[str, int]:
     """Read the value before deciding whether an empty field opens a block."""
     raw = value.strip()
+    next_content = -1
+    next_is_cont = False
+
+    def has_continuation(from_idx: int) -> bool:
+        nonlocal next_content, next_is_cont
+        if next_content < from_idx:
+            j = from_idx
+            while j < len(lines):
+                stripped = lines[j].strip()
+                if stripped and not stripped.startswith("#"):
+                    next_content = j
+                    next_is_cont = _line_continues_flow(lines[j])
+                    return next_is_cont
+                j += 1
+            next_content = len(lines)
+            next_is_cont = False
+        return next_is_cont
+
     if raw.startswith("["):
         strict = _without_comment(raw, flow=True)
-        if strict == raw or _flow_depth(strict) <= 0 or _is_legacy_quoted_list(strict):
+        if strict == raw:
+            if '\\"' in raw and "#" in raw:
+                legacy = _close_legacy_quoted_list(raw)
+                value = legacy if legacy is not None else raw
+            else:
+                value = raw
+        elif _flow_depth(strict) <= 0 or _is_legacy_quoted_list(strict):
             value = strict
-        elif not _has_flow_continuation(lines, i + 1):
-            closed = _close_flow_with_hashtags(raw)
-            value = closed if closed is not None else strict
+        elif not has_continuation(i + 1):
+            closed = _close_balanced_flow(raw)
+            if closed is not None:
+                value = closed
+            elif raw.endswith("]"):
+                value = raw
+            else:
+                value = strict
         else:
             value = strict
     else:
@@ -264,22 +376,50 @@ def _read_value(lines: list[str], i: int, value: str) -> tuple[str, int]:
     i += 1
     if not value.startswith("[") or _is_legacy_quoted_list(value):
         return value, i
-    parts, depth = [value], 0
+
+    depth, saw_unclosed_dquote, fallback_depth = _flow_depth_state(value)
+    if depth <= 0:
+        return value, i
+
+    parts = [value]
     while i < len(lines):
         line = lines[i]
-        if line.strip() and not line[:1].isspace() and not line.startswith(("#", "]")):
-            break
-        # A closing bracket before a comment can belong to an inner list.
-        depth = _flow_depth(parts[-1], depth)
-        if depth <= 0 or _is_legacy_quoted_list(" ".join(parts).rstrip()):
-            break
         stripped = line.strip()
+        if not stripped:
+            i += 1
+            continue
+        if not line[:1].isspace():
+            if line.startswith("#"):
+                i += 1
+                continue
+            if not line.startswith("]"):
+                break
+        elif stripped.startswith("#"):
+            if "]" not in stripped:
+                i += 1
+                continue
+        elif _is_sibling_field(stripped):
+            break
+
         clean = _without_comment(stripped, flow=True)
-        if clean != stripped and not _has_flow_continuation(lines, i + 1):
-            closed = _close_flow_with_hashtags(stripped, depth)
+        if clean != stripped and not has_continuation(i + 1):
+            closed = _close_balanced_flow(stripped, depth)
             if closed is not None:
                 clean = closed
-        parts.append(clean)
+        if clean:
+            parts.append(clean)
+            d_delta, ended_dq, fb_delta = _flow_depth_state(clean)
+            depth += d_delta
+            fallback_depth += fb_delta
+            if ended_dq:
+                saw_unclosed_dquote = True
+            if depth <= 0:
+                i += 1
+                break
+            if saw_unclosed_dquote and fallback_depth <= 0 and clean.endswith("]"):
+                joined = " ".join(parts).rstrip()
+                if _is_legacy_quoted_list(joined):
+                    return joined, i + 1
         i += 1
     return " ".join(parts).rstrip(), i
 
@@ -338,28 +478,32 @@ def _parse_block(lines: list[str], i: int, base: int):
         if content.startswith("- "):  # block list item
             if result is None:
                 result = []
-            item = content[2:].strip()
-            key, sep, val = item.partition(":")
-            if (sep and (not val or val[0] in " \t") and not item.startswith(("[", "'", '"'))
-                    and _without_comment(key) == key):
+            raw_item = content[2:].strip()
+            if not raw_item.startswith("[") and _find_mapping_colon(raw_item) >= 0:
                 # Parse "- key: value" as a mapping at the item's actual column.
                 col = ind + 2 + len(content[2:]) - len(content[2:].lstrip(" "))
-                lines[i] = " " * col + item
+                lines[i] = " " * col + raw_item
                 entry, i = _parse_block(lines, i, col)
             else:
-                item, i = _read_value(lines, i, item)
+                item, i = _read_value(lines, i, raw_item)
                 if item:
                     entry = _parse_value(item)
                 else:
                     entry, i = _parse_block(lines, i, ind + 1)
+                    if entry is None and raw_item.startswith("#"):
+                        entry = raw_item
             result.append(entry)
             continue
 
         # mapping entry
         if result is None:
             result = {}
-        key, _, val = content.partition(":")
-        key = key.strip()
+        colon = _first_unquoted_colon(content)
+        if colon >= 0:
+            key, val = content[:colon].strip(), content[colon + 1:]
+        else:
+            key, _, val = content.partition(":")
+            key = key.strip()
         val, i = _read_value(lines, i, val)
         if val:
             result[key] = _parse_value(val)

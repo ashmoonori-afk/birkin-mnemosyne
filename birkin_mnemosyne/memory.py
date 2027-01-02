@@ -654,7 +654,8 @@ def _listed(value: object) -> list[str]:
     """The items of a list field; one plain value (``tags: work``) is one item."""
     if value in (None, "", {}):
         return []
-    return [_one_line(v) for v in (value if isinstance(value, list) else [value])]
+    items = value if isinstance(value, list) else [value]
+    return [_one_line(v) for v in items if v is not None]
 
 
 def _yaml_str(value: object) -> str:
