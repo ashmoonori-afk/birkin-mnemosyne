@@ -60,6 +60,11 @@ from .observations import (
 )
 from .review_journal import ReviewError
 from .startup import StartupError, StartupReader
+from .temporal import (
+    DATE_FILTER_PATTERN, TIME_ANCHOR_PATTERN, TemporalWindowError,
+    parse_time_anchor,
+    validate_filters, validate_temporal_flag,
+)
 from .token_budget import (
     MAX_RECALL_TOKENS,
     BudgetError,
@@ -371,6 +376,28 @@ def create_server(vault: Path, *, evidence_required: bool = False,
             description="optional estimated-token budget for returned hits "
             "(ceil(UTF-8 bytes / 4) of each complete hit's canonical JSON, "
             "metadata included); omitted = unlimited")] = None,
+        temporal: Annotated[bool, Field(
+            strict=True,
+            description="opt in to the deterministic temporal RRF arm for a "
+            "small set of English/Italian query phrases relative to "
+            "time_anchor; false keeps default ranking; no phrase = no arm")] = False,
+        time_anchor: Annotated[str | None, Field(
+            strict=True, pattern=TIME_ANCHOR_PATTERN,
+            description="optional ISO date (YYYY-MM-DD) or ISO datetime "
+            "string for temporal phrase parsing; omitted = now (UTC); "
+            "naive datetimes are UTC")] = None,
+        created_after: Annotated[str | None, Field(
+            strict=True, pattern=DATE_FILTER_PATTERN,
+            description="inclusive lower bound YYYY-MM-DD on created date")] = None,
+        created_before: Annotated[str | None, Field(
+            strict=True, pattern=DATE_FILTER_PATTERN,
+            description="inclusive upper bound YYYY-MM-DD on created date")] = None,
+        updated_after: Annotated[str | None, Field(
+            strict=True, pattern=DATE_FILTER_PATTERN,
+            description="inclusive lower bound YYYY-MM-DD on updated date")] = None,
+        updated_before: Annotated[str | None, Field(
+            strict=True, pattern=DATE_FILTER_PATTERN,
+            description="inclusive upper bound YYYY-MM-DD on updated date")] = None,
         include_superseded: Annotated[bool, Field(
             description="include notes carrying superseded_by state "
             "(default false = ordinary recall excludes stale facts; "
@@ -405,6 +432,28 @@ def create_server(vault: Path, *, evidence_required: bool = False,
         `omitted`, `truncated`, `over_budget`, `estimator`). The budget never
         changes scores or ordering and never truncates a hit.
 
+        Optional date filters (`created_after`, `created_before`,
+        `updated_after`, `updated_before`) are inclusive `YYYY-MM-DD` bounds
+        on the UTC date portion of the note metadata, ANDed with labels, zone,
+        archive and expiry; missing/malformed note dates do not match a
+        requested bound and malformed/non-string bounds are rejected before
+        any lookup. `temporal=true` opts in to a deterministic temporal
+        retrieval arm for a small documented set of English/Italian phrases in
+        `query` (`today`/`oggi`, `yesterday`/`ieri`, `this week`/`questa
+        settimana`, `last week`/`settimana scorsa`, `last N days`/`ultimi N
+        giorni` with N 1..365, `this month`/`questo mese`, `last month`/`mese
+        scorso`, or an embedded `YYYY-MM-DD`), relative to `time_anchor`
+        (ISO date/datetime or now UTC). It is phrase recognition, not natural
+        language understanding; without a recognised phrase there is no
+        temporal arm and ranking is unchanged. When a window is detected,
+        hits add `temporal_rank`, `temporal_date` and `temporal_window`;
+        when off/absent there are no extra hit fields. Labels, date bounds and
+        visibility (archive scope, expiry, zone) are applied before every
+        lexical, semantic and temporal candidate cut, including the semantic
+        engine's top-100 cut. A recognised phrase whose calendar window would
+        leave `0001-01-01..9999-12-31` for the supplied `time_anchor` is a
+        `ToolError` (the core `ValueError`) before any refresh or search.
+
         Returns ranked hits with a snippet around the matched terms. Searching
         does not count as using a note; memory_get_note does. Ordinary recall
         excludes notes whose frontmatter declares a valid superseded_by path,
@@ -420,18 +469,36 @@ def create_server(vault: Path, *, evidence_required: bool = False,
             wanted = normalize_labels(labels) if labels is not None else None
         except LabelError as exc:
             raise ToolError(str(exc)) from exc
+        try:
+            temporal = validate_temporal_flag(temporal)
+            _ = parse_time_anchor(time_anchor)
+            _ = validate_filters(
+                created_after, created_before, updated_after, updated_before)
+        except ValueError as exc:
+            raise ToolError(str(exc)) from exc
         expansions = {tier: value for tier, value in (
             ("synonyms", synonyms), ("keywords", keywords),
             ("related", related), ("note_line", note_line)) if value}
         terms = tokenize(query)
         terms += list(expansion_weights(expansions, terms))
         results = []
-        for h in dex.search(query, limit=limit, zone=_zone_name(zone),
-                            include_archive=include_archive,
-                            expansions=expansions or None,
-                            labels=wanted,
-                            include_superseded=include_superseded,
-                            graph=graph):
+        try:
+            hits = dex.search(
+                query, limit=limit, zone=_zone_name(zone),
+                include_archive=include_archive,
+                expansions=expansions or None,
+                labels=wanted, temporal=temporal,
+                time_anchor=time_anchor,
+                created_after=created_after,
+                created_before=created_before,
+                updated_after=updated_after,
+                updated_before=updated_before,
+                include_superseded=include_superseded, graph=graph)
+        except TemporalWindowError as exc:
+            # e.g. a recognised temporal phrase whose window arithmetic falls
+            # outside 0001-01-01..9999-12-31 for an extreme time_anchor.
+            raise ToolError(str(exc)) from exc
+        for h in hits:
             text = ""
             try:
                 _, body, text = _read(h)
@@ -449,6 +516,10 @@ def create_server(vault: Path, *, evidence_required: bool = False,
             }
             if "retrieval" in h:
                 result["retrieval"] = h["retrieval"]
+            if "temporal_rank" in h:
+                result["temporal_rank"] = h["temporal_rank"]
+                result["temporal_date"] = h["temporal_date"]
+                result["temporal_window"] = h["temporal_window"]
             results.append(result)
         if max_tokens is not None:
             try:

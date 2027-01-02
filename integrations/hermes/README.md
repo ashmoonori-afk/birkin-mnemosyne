@@ -72,6 +72,11 @@ primary agent context.
   Optional `max_tokens` (strict integer 1-200000 or `null`) budgets
   only the returned hits and adds `budget` metadata only when set; see
   [Optional recall budget](#optional-recall-budget).
+  Optional `temporal` (strict boolean, default `false`), `time_anchor` (ISO
+  date/datetime string or `null`) and inclusive `created_after`,
+  `created_before`, `updated_after`, `updated_before` (`YYYY-MM-DD` or `null`)
+  add the deterministic temporal arm and structured date filters described
+  under [Temporal retrieval and date filters](#temporal-retrieval-and-date-filters-optional).
   Optional `graph=true` (strict boolean, default `false`) adds deterministic
   wiki-link expansion from the top lexical seeds; hits then add a `retrieval`
   explanation. See [Optional wiki-link graph expansion](#optional-wiki-link-graph-expansion).
@@ -481,6 +486,75 @@ for hit in memory.search("ingress dns", limit=8, labels=["project:Infra"]):
     print(hit["title"], hit["labels"])
 # ingress-dns ['lang:en', 'project:Infra']
 ```
+
+## Temporal retrieval and date filters (optional)
+
+These fields are off by default and deterministic; no model, API key or
+natural-language understanding is involved.
+
+- `created_after`, `created_before`, `updated_after`, `updated_before` are
+  inclusive `YYYY-MM-DD` bounds on the UTC calendar date of the note's
+  `created` / `updated` metadata. Labels, date bounds and visibility (archive
+  scope/`include_archive`, expiry, zone, and superseded state unless
+  `include_superseded=true`) are ANDed and applied before every
+  lexical, semantic and temporal candidate cut, including the semantic
+  engine's top-100 cut, so hidden notes cannot consume slots and hide a
+  visible result. Missing or malformed note dates never
+  match a requested bound; offset ISO datetimes whose UTC conversion leaves
+  the supported year range (`0001-01-01T00:00:00+09:00` or
+  `9999-12-31T23:59:59-09:00`) count as missing/malformed and never crash a
+  search. Malformed/non-string bounds return
+  `success: false` with a field-named error before any lookup and never broaden
+  recall.
+- `temporal: true` opts into the temporal RRF leg for a small documented set of
+  English/Italian phrases in `query`: `today`/`oggi`, `yesterday`/`ieri`,
+  `this week`/`questa settimana`, `last week`/`settimana scorsa`,
+  `last N days`/`ultimi N giorni` (N 1..365), `this month`/`questo mese`,
+  `last month`/`mese scorso`, and an embedded ISO `YYYY-MM-DD` date. Weeks
+  start Monday and months are calendar months. Lexical phrase detection is
+  conservative, not full natural-language temporal understanding; unlisted
+  wording (for example `a few days ago`, `in March`, `l'altro ieri`) creates no
+  window.
+- `time_anchor` supplies a trusted ISO date or datetime string for parsing
+  those phrases instead of the current UTC date. Aware datetimes are converted
+  to UTC, naive ones count as UTC, and the anchor does not replace the normal
+  ranking clock. With `temporal=false`, or `temporal=true` without a recognised
+  phrase, the temporal leg never votes and scores, order and payload are
+  unchanged (no extra hit fields). A recognised phrase whose calendar
+  arithmetic would leave `0001-01-01..9999-12-31` (for example
+  `time_anchor="0001-01-01"` with `yesterday` or `last week`, or
+  `time_anchor="9999-12-01"` with `this month`) returns `success: false` with a
+  `temporal_window` invalid-argument error before searching; it is never an
+  `OverflowError`, a wrapped date or a silent drop. An offset anchor string or
+  aware datetime whose UTC conversion leaves that range (for example
+  `0001-01-01T00:00:00+09:00` or `9999-12-31T23:59:59-09:00`) returns
+  `success: false` with a `time_anchor` error even when `temporal=false`.
+- A detected window includes active, visible notes whose `created` or `updated`
+  UTC date falls inside it, ranked by newest in-window date with ties by key,
+  capped like other legs. It is fused by reciprocal rank fusion
+  (`TEMPORAL_WEIGHT=1.0`, equal to the lexical vote; semantic weight stays
+  0.4, or 1.0 for mostly Han/kana; optional graph expansion uses
+  `GRAPH_WEIGHT=0.5` when `graph=true`). Exact full-lexical-cover hits stay pinned
+  ahead of temporal-only hits. Labels, zone, archive, expiry, date filters and
+  default superseded exclusion still apply, so temporal-only notes cannot
+  bypass them; `include_superseded=true` returns stale history with state
+  fields.
+- When a window is detected, hits add `temporal_rank` (1-based or `null`),
+  `temporal_date` (ISO date or `null`) and `temporal_window`
+  (`{"start": "...", "end": "..."}`, inclusive). `max_tokens` budgets count
+  these complete hits automatically. Searching and the temporal arm never
+  record a use.
+
+Plain lexical searches without temporal/date/graph options keep the cut-first
+fast path: visibility is checked after the candidate cut and the pool widens
+only when fewer visible hits than requested survive.
+
+See the
+[main README temporal section](../../README.md#temporal-retrieval-and-date-filters-opt-in)
+for the exact windows, constants and validation behavior, and
+[the temporal micro-benchmark](../../benchmarks/temporal/README.md) for a
+synthetic mechanism measurement only (not a real-vault quality or vendor
+comparison).
 
 ## Provenance metadata (read-only in the Hermes provider)
 

@@ -94,6 +94,9 @@ the returned page.
 Since 0.9.1 there is also a read-only `mnemosyne doctor` health report, and
 `mnemosyne search` accepts repeatable `--synonym`, `--keyword` and `--related`
 flags plus `--note-line`.
+It also accepts `--temporal`, `--anchor` (alias `--time-anchor`) and the four
+date filters below; see
+[Temporal retrieval and date filters](#temporal-retrieval-and-date-filters-opt-in).
 `doctor` reports note counts, INDEX routes, capacity and stale notes as JSON
 and includes a read-only `supersession` section (count, legacy-marker count
 and integrity issues). It exits 1 when an enabled INDEX has orphans, dangling
@@ -344,6 +347,129 @@ from birkin_mnemosyne.token_budget import canonical_json_tokens, pack_items
 packed = pack_items(hits, max_tokens=500, cost=canonical_json_tokens)
 print([hit["slug"] for hit in packed.items], packed.metadata())
 ```
+
+### Temporal retrieval and date filters (opt-in)
+
+Retrieval stays lexical by default. Two deterministic, opt-in additions let a
+caller query by calendar date with the standard library only, no model and no
+natural-language understanding.
+
+**Structured date filters.** `Mnemosyne.search` and `VaultMemory.search`
+accept optional `created_after`, `created_before`, `updated_after` and
+`updated_before`; MCP `memory_search`, Hermes `birkin_memory_search` and CLI
+`mnemosyne search --created-after/--created-before/--updated-after/--updated-before`
+forward them. Each is a strict `YYYY-MM-DD` string and an inclusive bound on
+the UTC calendar date of the note's `created` / `updated` frontmatter: a plain
+date keeps its day, a timestamp is normalised to UTC first, and a naive
+timestamp counts as UTC. An offset ISO datetime whose UTC conversion would
+leave `0001-01-01..9999-12-31` (for example `0001-01-01T00:00:00+09:00` or
+`9999-12-31T23:59:59-09:00`) is treated as missing/malformed rather than
+raising, so that note never matches a date filter or the temporal arm and
+never crashes plain, temporal or filtered search. Bounds are ANDed with each
+other and with labels,
+zone, archive, expiry and superseded state, and applied before any candidate cut — including
+the semantic engine's top-100 cut, so older high-scoring notes above the one
+recent match cannot hide it. The same visibility and eligibility rules
+(labels, date bounds, archive scope/`include_archive`, expiry, zone and
+superseded state, excluded by default unless `include_superseded=True`) filter
+lexical, semantic and temporal candidates before each leg's cut: archived,
+expired, superseded or out-of-zone notes never consume candidate slots and hide a visible
+result. A note whose
+relevant field is missing or malformed never matches a requested bound. A
+non-string, malformed or non-existent date raises `ValueError` in the core
+before any index refresh or lookup; MCP, Hermes and the CLI reject it as a
+tool error / exit 2 before searching. Bounds alone are eligibility filters,
+not a temporal arm: they never change scores or tie rules among eligible notes
+(for example, excluding newer notes with `updated_before` keeps the existing
+lexical order among what remains). With no bound the search payload and
+ordering are exactly as before.
+
+Plain lexical search with no temporal request, date bounds, semantic/graph
+arm or expansions keeps a cut-first fast path: cheap label and supersession
+eligibility is applied before the `CAND` cut, archive/expiry/zone visibility
+is checked only on the cut candidates, and the pool widens in `CAND`-sized
+batches only when fewer visible hits than requested survive. Normal plain
+queries therefore match main's results, scores, order and visibility-check
+count, while an active note ranked behind archived/expired/out-of-zone noise
+is still recovered.
+
+**Temporal arm.** Pass `temporal=True` (MCP/Hermes `temporal: true`, CLI
+`--temporal`) to add an opt-in temporal leg fused by reciprocal rank fusion.
+The query is scanned case-insensitively with word boundaries for only these
+English and Italian expressions, relative to an anchor calendar date:
+
+| Query text | Inclusive window |
+|---|---|
+| embedded ISO date `YYYY-MM-DD` | that single day |
+| `today` / `oggi` | anchor day |
+| `yesterday` / `ieri` | day before the anchor |
+| `this week` / `questa settimana` | Monday through Sunday of the anchor week |
+| `last week` / `settimana scorsa` | Monday through Sunday of the previous week |
+| `last N days` / `ultimi N giorni` | N calendar days ending on the anchor day, N in 1..365 only |
+| `this month` / `questo mese` | anchor calendar month |
+| `last month` / `mese scorso` | previous calendar month |
+
+Weeks start on Monday and months are real calendar months (leap days
+included). If several expressions appear, the earliest in the query wins; at
+the same position the longer phrase wins. A non-existent ISO date, a
+non-integer or out-of-range N, or any wording outside this list produces no
+window. This is phrase recognition, not full natural-language temporal
+understanding: for example `a few days ago`, `in March` and `l'altro ieri`
+are not interpreted. `time_anchor` (core: date, datetime or ISO string;
+MCP/Hermes/CLI: ISO date or datetime string; CLI `--anchor` / `--time-anchor`)
+lets the host pass a trusted reference instead of `now`; aware datetimes are
+converted to UTC and naive ones count as UTC. The anchor only drives temporal
+phrase parsing; `now` remains the ranking clock. With `temporal=True` but no
+recognised phrase there is no temporal arm, and scores, order and payload are
+identical to the default search.
+
+A recognised phrase whose calendar arithmetic would leave
+`0001-01-01..9999-12-31` raises `ValueError` — for example
+`time_anchor="0001-01-01"` with `yesterday` or `last week`, or
+`time_anchor="9999-12-01"` with `this month`. MCP maps this to a tool error,
+Hermes to an invalid-argument error and the CLI exits 2 before searching; it is
+never wrapped to a wrong date or silently dropped. Normal windows on
+representable boundary days (for example `today` at either date extreme) still
+work. An offset `time_anchor` string or aware datetime whose UTC conversion
+leaves that range (for example `0001-01-01T00:00:00+09:00` or
+`9999-12-31T23:59:59-09:00`) raises a clear `ValueError` as well, even with
+`temporal=False`, because the anchor is validated before phrase parsing; MCP
+maps it to a tool error, Hermes to an invalid-argument error and the CLI exits
+2 without a traceback. Normal offsets and naive datetimes are unchanged.
+
+When a window is detected, active and visible notes (honouring labels, zone,
+archive scope/`include_archive`, expiry and any date filters) whose `created`
+or `updated` UTC date lies inside the inclusive window form the temporal
+ranked list. A note's `temporal_date` is the newest of its in-window
+`created`/`updated` dates; the leg orders newest `temporal_date` first, breaks
+ties by key ascending, and is capped at `FUSE_DEPTH=100` after eligibility.
+That list becomes another RRF leg beside lexical (weight 1.0), the optional
+semantic leg (0.4, or 1.0 for mostly Han/kana queries) and the optional graph
+expansion arm (`GRAPH_WEIGHT=0.5` when `graph=True`), with
+`TEMPORAL_WEIGHT=1.0` equal to the lexical vote. Temporal-only hits (notes
+with no query term) therefore get an RRF score and can be returned only when
+`temporal=True`; they never bypass labels, zone or date filters. Notes that
+hold every original query unit keep their exact full-lexical-cover pin ahead
+of temporal-only or semantic-only hits. Date filters alone never activate
+this arm, and unlisted query wording never invents a date.
+
+When a window is detected, every returned hit gains `temporal_rank` (1-based
+position in the capped temporal leg, or `null` for a hit that came only from
+another leg), `temporal_date` (ISO date or `null`) and `temporal_window`
+(`{"start": "YYYY-MM-DD", "end": "YYYY-MM-DD"}`, inclusive). When the arm is
+off or no window was detected these fields are absent, so existing payloads
+are byte-for-byte unchanged. `VaultMemory.search`, `FileStore.recall`,
+`SqliteStore.recall`, `ReadOnlySqliteStore.recall`, MCP `memory_search`,
+Hermes `birkin_memory_search` and CLI `mnemosyne search` forward the same
+options; optional token budgets count the complete temporal hits, added
+fields included. Search and the temporal arm never record a use.
+
+An opt-in synthetic micro-benchmark (240 generated notes, 17 supported time
+queries whose words never occur in note text) measured the default arm at 0
+hits for all 17 queries and the temporal arm at 132 hits for all 17, all
+inside their expected windows. That only shows the mechanism on a fixture,
+not real-vault quality, and is not a vendor comparison; see the
+[temporal micro-benchmark notes](https://github.com/ashmoonori-afk/birkin-mnemosyne/blob/main/benchmarks/temporal/README.md).
 
 ## Cross-language recall reranking (hosted, on when you set a key)
 
@@ -1976,7 +2102,7 @@ Orca-specific MCP file.
 
 | tool | what it does | safe default |
 |---|---|---|
-| `memory_search` | BM25 + decay + zone ranked hits with snippets; optional `labels` (AND) require every label before ranking; `synonyms` / `keywords` / `related` / `note_line` widen the query; optional `graph=true` follows wiki-links from lexical seeds and adds `retrieval`; `include_superseded=true` includes stale notes tagged `status: "superseded"` (default excludes them) | read-only |
+| `memory_search` | BM25 + decay + zone ranked hits with snippets; optional `labels` (AND) require every label before ranking; `synonyms` / `keywords` / `related` / `note_line` widen the query; optional `temporal` / `time_anchor` add the deterministic temporal arm and `created_*` / `updated_*` filter by inclusive dates; optional `graph=true` follows wiki-links from lexical seeds and adds `retrieval`; `include_superseded=true` includes stale notes tagged `status: "superseded"` (default excludes them) | read-only |
 | `memory_get_note` | full note with its `version` and `status`/`superseded_by`/`superseded_at`; counts as a use | — |
 | `memory_list` | notes by zone, paginated; optional `labels` (AND) filter before pagination, `label_counts` cover the full eligible set; superseded entries carry declared state fields | read-only |
 | `memory_entity_cards` | derived entity/peer cards only for entities named by `task` or explicit `entities`; declared vs inferred facts, max 40 per card | read-only |
@@ -2124,7 +2250,7 @@ from birkin_mnemosyne import (
 ```
 
 Key `Mnemosyne` methods: `refresh()`,
-`search(query, limit=8, zone=None, expansions=None, labels=None, include_superseded=False, graph=False)`,
+`search(query, limit=8, zone=None, expansions=None, labels=None, temporal=False, time_anchor=None, created_after=None, created_before=None, updated_after=None, updated_before=None, include_superseded=False, graph=False)`,
 `related(slug)`, `record_access(slug)`, `stale()`, `rezone(slug, zone)`,
 `zone_priorities()`, `stats()`.
 

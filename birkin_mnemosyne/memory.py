@@ -324,6 +324,12 @@ class VaultMemory:
     def search(self, query: str, limit: int = 8,
                expansions: Mapping[str, Any] | None = None,
                labels: Iterable[str] | None = None,
+               temporal: bool = False,
+               time_anchor: date | datetime | str | None = None,
+               created_after: str | None = None,
+               created_before: str | None = None,
+               updated_after: str | None = None,
+               updated_before: str | None = None,
                include_superseded: bool = False,
                graph: bool = False
                ) -> list[dict[str, Any]]:
@@ -332,7 +338,13 @@ class VaultMemory:
         ``expansions``: see :meth:`Mnemosyne.search`. ``labels`` (forwarded
         to the engine) restricts candidate notes to those carrying every
         requested label (AND) before any candidate cut; ``None``/empty
-        preserves scores and ordering. ``include_superseded`` is forwarded to
+        preserves scores and ordering. ``temporal``, ``time_anchor`` and the
+        ``created_*``/``updated_*`` bounds are forwarded unchanged to
+        :meth:`Mnemosyne.search`; see there for the deterministic windows,
+        inclusive date bounds and explainability fields. When a temporal
+        window is active, hits also carry ``temporal_rank``,
+        ``temporal_date`` and ``temporal_window``; otherwise the payload is
+        exactly as before. ``include_superseded`` is forwarded to
         the engine: by default notes carrying supersession state are excluded;
         when included they carry status/superseded_by/superseded_at.  Active
         hits keep their existing payload. Provenance fields remain
@@ -349,10 +361,12 @@ class VaultMemory:
         if expansions:
             terms += list(expansion_weights(expansions, terms))
         out: list[dict[str, Any]] = []
-        for h in self.dex.search(query, limit=limit, expansions=expansions,
-                                 labels=labels,
-                                 include_superseded=include_superseded,
-                                 graph=graph):
+        for h in self.dex.search(
+                query, limit=limit, expansions=expansions, labels=labels,
+                temporal=temporal, time_anchor=time_anchor,
+                created_after=created_after, created_before=created_before,
+                updated_after=updated_after, updated_before=updated_before,
+                include_superseded=include_superseded, graph=graph):
             body = h["summary"]
             text = ""
             try:
@@ -364,15 +378,20 @@ class VaultMemory:
                 pass
             # related capped at 3 (top-k link policy: beyond a note's closest
             # neighbors, extra links are injection dead weight)
-            hit = {"title": h["slug"],
-                   "snippet": _snippet(body, terms),
-                   "zone": h["zone"] or "inbox",
-                   "related": [_slug(t) for t in h["links"][:3]],
-                   "labels": h.get("labels", []),
-                   **declared_provenance_fields(text),
-                   **supersession.declared_state_fields(h)}
+            hit: dict[str, Any] = {
+                "title": h["slug"],
+                "snippet": _snippet(body, terms),
+                "zone": h["zone"] or "inbox",
+                "related": [_slug(t) for t in h["links"][:3]],
+                "labels": h.get("labels", []),
+                **declared_provenance_fields(text),
+                **supersession.declared_state_fields(h)}
             if "retrieval" in h:
                 hit["retrieval"] = h["retrieval"]
+            if "temporal_rank" in h:
+                hit["temporal_rank"] = h["temporal_rank"]
+                hit["temporal_date"] = h["temporal_date"]
+                hit["temporal_window"] = h["temporal_window"]
             out.append(hit)
         return out
 

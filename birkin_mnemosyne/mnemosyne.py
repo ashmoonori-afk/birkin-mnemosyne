@@ -72,6 +72,10 @@ from .label_frontmatter import provenance_text, scoring_text
 from .atomic import atomic_write, atomic_write_bytes
 from .vault_lock import VaultLock
 from .vault_paths import archived_zone, checked_note_path, hidden_or_cache
+from .temporal import (
+    TemporalWindow, anchor_date, detect_temporal_window, note_utc_date,
+    parse_date_filter, parse_time_anchor, validate_temporal_flag,
+)
 
 if TYPE_CHECKING:
     from .semantic import SemanticIndex
@@ -86,6 +90,7 @@ FUSE_DEPTH = 100                      # per-leg ranks fed to RRF (semantic)
 RRF_K = 5                             # reciprocal-rank-fusion constant (dev-tuned)
 SEM_WEIGHT = 0.4                      # semantic vote in the fusion (dev-tuned) ...
 SEM_WEIGHT_CJK = 1.0                  # ... and for queries written mostly in Han/kana
+TEMPORAL_WEIGHT = 1.0                 # temporal vote in RRF: same weight as lexical
 STRENGTH_STEP, STRENGTH_CAP = 0.25, 5.0
 STABILITY_INIT, STABILITY_GROWTH, STABILITY_CAP = 7.0, 1.5, 365.0
 EFF_FLOOR = 0.05                      # nothing fully vanishes (mempalace)
@@ -590,6 +595,54 @@ def _entry_expired(entry: dict[str, Any], today: date) -> bool:
         return date.fromisoformat(str(raw)) < today
     except ValueError:
         return False
+
+
+def _entry_matches_date_bounds(
+        entry: dict[str, Any], *,
+        created_after: date | None, created_before: date | None,
+        updated_after: date | None, updated_before: date | None) -> bool:
+    """True when every requested inclusive date bound holds for one entry.
+
+    Missing or malformed metadata never satisfies a requested bound. With
+    no bound at all every entry passes without parsing its dates, so the
+    default search does no extra work and cannot change its ranking."""
+    if (created_after is None and created_before is None
+            and updated_after is None and updated_before is None):
+        return True
+    created = note_utc_date(entry.get("created"))
+    updated = note_utc_date(entry.get("updated"))
+    if (created_after is not None
+            and (created is None or created < created_after)):
+        return False
+    if (created_before is not None
+            and (created is None or created > created_before)):
+        return False
+    if (updated_after is not None
+            and (updated is None or updated < updated_after)):
+        return False
+    if (updated_before is not None
+            and (updated is None or updated > updated_before)):
+        return False
+    return True
+
+
+def _entry_in_scope(entry: dict[str, Any], *, zone: str | None,
+                    include_archive: bool, expiry_today: date) -> bool:
+    """Same visibility scope as :meth:`Mnemosyne.search` for one entry:
+    expiry, archive scope/``include_archive`` and the optional zone filter."""
+    if _entry_expired(entry, expiry_today):
+        return False
+    if zone is None:
+        return not archived_zone(entry["zone"]) or include_archive
+    try:
+        normalized = normalize_zone(zone, allow_archive=True)
+    except ValueError:
+        normalized = None
+    if normalized == ARCHIVE_ZONE:
+        return archived_zone(entry["zone"])
+    if normalized is None:
+        return entry["zone"] == zone
+    return entry["zone"] in {zone, normalized}
 
 
 # -- engine -------------------------------------------------------------------
@@ -1114,21 +1167,56 @@ class Mnemosyne:
                 self._sem = semantic.SemanticIndex(self.vault)
         return self._sem or None
 
-    def _semantic_ranking(self, query: str,
-                          wanted: frozenset[str] | None = None
-                          ) -> list[tuple[str, float]]:
+    def _semantic_ranking(
+            self, query: str, wanted: frozenset[str] | None = None, *,
+            created_after: date | None = None,
+            created_before: date | None = None,
+            updated_after: date | None = None,
+            updated_before: date | None = None,
+            zone: str | None = None,
+            include_archive: bool = False,
+            include_superseded: bool = False,
+    ) -> list[tuple[str, float]]:
+        """Top ``FUSE_DEPTH`` semantic candidates that satisfy the same
+        eligibility/visibility rules as the lexical arm, applied BEFORE the
+        semantic cut: labels, inclusive date bounds, archive/expiry scope, the
+        optional zone filter and superseded exclusion unless
+        ``include_superseded`` is set. The vector cache is retained in full and
+        the engine ranks every indexed note so a hidden or filtered-out note
+        can never consume one of the ``FUSE_DEPTH`` semantic slots."""
         sem = self._semantic_index()
         if sem is None:
             return []
         try:
             entries = self.entries()
             sem.sync(entries)
-            ranked: list[tuple[str, float]] = sem.search(
-                query, len(entries) if wanted else FUSE_DEPTH)
-            if wanted:
-                ranked = [(s, score) for s, score in ranked
-                          if _label_ok(entries[s].get("labels"), wanted)][:FUSE_DEPTH]
-            return ranked
+            expiry_today = date.today()
+            date_filters = (
+                created_after is not None or created_before is not None
+                or updated_after is not None or updated_before is not None)
+
+            def allowed(s: str) -> bool:
+                entry = entries.get(s)
+                if entry is None:
+                    return False
+                if wanted and not _label_ok(entry.get("labels"), wanted):
+                    return False
+                if date_filters and not _entry_matches_date_bounds(
+                        entry, created_after=created_after,
+                        created_before=created_before,
+                        updated_after=updated_after,
+                        updated_before=updated_before):
+                    return False
+                if (not include_superseded
+                        and supersession.is_superseded(entry)):
+                    return False
+                return _entry_in_scope(
+                    entry, zone=zone, include_archive=include_archive,
+                    expiry_today=expiry_today)
+
+            ranked: list[tuple[str, float]] = sem.search(query, len(entries))
+            return [(s, score) for s, score in ranked
+                    if allowed(s)][:FUSE_DEPTH]
         except (ImportError, OSError, RuntimeError, ValueError) as exc:
             # model download/load or encoding failed: keep serving BM25
             log.warning("semantic search disabled for this session: %s", exc)
@@ -1155,6 +1243,12 @@ class Mnemosyne:
                now: datetime | None = None,
                expansions: Mapping[str, Any] | None = None,
                labels: Iterable[str] | None = None,
+               temporal: bool = False,
+               time_anchor: date | datetime | str | None = None,
+               created_after: str | None = None,
+               created_before: str | None = None,
+               updated_after: str | None = None,
+               updated_before: str | None = None,
                include_superseded: bool = False,
                graph: bool = False
                ) -> list[dict[str, Any]]:
@@ -1187,12 +1281,56 @@ class Mnemosyne:
         never broadens into an unfiltered search. ``None`` or an empty
         request leaves scoring and ordering untouched.
 
-        Ordinary recall excludes notes whose frontmatter declares a valid
-        ``superseded_by`` path; ``include_superseded=True`` returns them tagged
-        with status/superseded_by/superseded_at. Scores are computed over the
-        full corpus as before and the exclusion happens only when forming the
-        candidate pool, so every remaining note keeps the same score and
-        relative order it had without filtering. Active hits are unchanged.
+        ``created_after`` / ``created_before`` / ``updated_after`` /
+        ``updated_before`` are optional inclusive bounds (``YYYY-MM-DD``)
+        on the UTC calendar date of the note's ``created`` / ``updated``
+        metadata. They are eligibility filters (AND with labels, zone,
+        archive and expiry), applied before any candidate cut; a note whose
+        relevant date field is missing or malformed never matches a requested
+        bound. A non-string or malformed bound raises ``ValueError`` before
+        any index refresh or lookup, and no bound leaves scores and ordering
+        exactly as before. Bounds alone do not activate the temporal arm and
+        never change how eligible notes are scored or tied. Labels, date
+        bounds and visibility (archive scope/``include_archive``, expiry and
+        the zone filter) are applied to lexical, semantic and temporal
+        candidates BEFORE each leg's candidate cut, including the semantic
+        engine's top ``FUSE_DEPTH`` slice, so hidden notes can never consume a
+        slot and hide a visible result.
+
+        ``temporal=True`` opts into a deterministic temporal retrieval arm,
+        fused as another RRF leg (``TEMPORAL_WEIGHT``) beside the lexical and
+        optional semantic legs. A small set of English/Italian expressions in
+        ``query`` relative to ``time_anchor`` (date, datetime or ISO string;
+        default: UTC date of ``now``) defines an inclusive window, e.g.
+        ``today``/``oggi``, ``yesterday``/``ieri``, ``this week``/``questa
+        settimana``, ``last week``/``settimana scorsa``, ``last N days``/
+        ``ultimi N giorni`` (N in 1..365), ``this month``/``questo mese``,
+        ``last month``/``mese scorso`` and an embedded ISO ``YYYY-MM-DD``.
+        Only active, visible and eligible notes whose ``created`` or
+        ``updated`` UTC date falls in the window form the temporal leg, ranked
+        by the newest such event date (ties by key, capped at ``FUSE_DEPTH``).
+        Notes that hold every original query unit keep their lexical order
+        pinned ahead of temporal-only or semantic-only hits. With
+        ``temporal=False``, with no detected window, or with no candidate the
+        temporal vote never changes scores or ordering. When a window is
+        detected, every hit also carries ``temporal_rank`` (1-based int or None),
+        ``temporal_date`` (ISO date or None) and ``temporal_window``
+        ({``start``, ``end``}); when inactive those fields are absent. An
+        invalid ``temporal`` (not a ``bool``) or ``time_anchor`` raises
+        ``ValueError`` before any refresh. A recognised phrase whose calendar
+        arithmetic leaves ``0001-01-01..9999-12-31`` for the anchor raises
+        ``ValueError`` before any refresh/lookup (never an ``OverflowError``,
+        wrapped date or silent drop). This is phrase recognition, not
+        natural-language understanding: no unlisted wording invents a window.
+
+        Notes whose frontmatter declares a valid ``superseded_by`` path are
+        historical state: ordinary recall excludes them, and
+        ``include_superseded=True`` returns them tagged with ``status``,
+        ``superseded_by`` and ``superseded_at``. Superseded notes are excluded
+        from the lexical, semantic and temporal legs before every candidate
+        cut, like the other visibility and eligibility rules; active hits keep
+        their existing payload. Scores are computed over the full corpus as
+        before.
 
         ``graph=True`` adds the deterministic wiki-link expansion arm (see
         :mod:`birkin_mnemosyne.graph_retrieval`): the top lexical seeds are
@@ -1200,56 +1338,89 @@ class Mnemosyne:
         eligible notes up to two hops, manual links weigh 1.0 and links
         marked auto-generated by dense curation 0.25. The graph ranking is
         fused by reciprocal rank fusion with weight ``GRAPH_WEIGHT`` (0.5)
-        beside the lexical arm (1.0) and the optional semantic arm; a
-        graph-only hit therefore has a positive RRF score rather than zero.
-        Notes holding every original unit of the query stay first, in
-        lexical order. No lexical seed (or no reached neighbour) means the
-        graph arm contributes nothing. With ``graph=False`` (the default)
-        scores, order and payloads are exactly unchanged. With graph
+        beside the lexical arm (1.0), the optional semantic arm and the
+        optional temporal arm; a graph-only hit therefore has a positive RRF
+        score rather than zero. Notes holding every original unit of the query
+        stay first, in lexical order. No lexical seed (or no reached neighbour)
+        means the graph arm contributes nothing. With ``graph=False`` (the
+        default) scores, order and payloads are exactly unchanged. With graph
         requested each hit carries ``retrieval`` with ``lexical_rank``,
         ``graph_rank``, ``graph_score``, ``graph_hops`` and ``graph_from``.
-        The graph never bypasses zone/archive, expiry, label eligibility or
-        the default supersession exclusion; with ``include_superseded=True``
-        superseded notes may also seed and be reached as graph neighbours
-        (still carrying their status fields). It never writes to the vault."""
-        if type(graph) is not bool:
-            raise ValueError("graph must be a boolean")
-        # Supersession: notes whose frontmatter declares a valid
-        # ``superseded_by`` path are historical state.  Ordinary recall
-        # excludes them; ``include_superseded=True`` returns them tagged with
-        # status/superseded_by/superseded_at.  Scores are computed over the
-        # full corpus as before and the exclusion happens only when forming
-        # the candidate pool, so every remaining note keeps the same score and
-        # relative order it had without filtering.  Active hits are unchanged.
+        The graph never bypasses zone/archive, expiry, label eligibility, date
+        bounds or the default supersession exclusion; with
+        ``include_superseded=True`` superseded notes may also seed and be
+        reached as graph neighbours (still carrying their status fields). It
+        never writes to the vault.
+        """
         # A malformed label request is rejected before refresh or any other
         # index/cache lookup, so a refused search has no side effects; an
         # empty request normalises to no restriction and leaves ranking
         # untouched.
+        temporal = validate_temporal_flag(temporal)
+        if type(graph) is not bool:
+            raise ValueError("graph must be a boolean")
+        anchor_given = parse_time_anchor(time_anchor)
+        created_after_date = parse_date_filter(created_after, "created_after")
+        created_before_date = parse_date_filter(created_before, "created_before")
+        updated_after_date = parse_date_filter(updated_after, "updated_after")
+        updated_before_date = parse_date_filter(updated_before, "updated_before")
+        date_filters = bool(
+            created_after_date is not None or created_before_date is not None
+            or updated_after_date is not None or updated_before_date is not None)
         wanted = (frozenset(normalize_labels(labels))
                   if labels is not None else None)
+        now = now or datetime.now(timezone.utc)
+        # A window whose calendar arithmetic leaves dates 0001-01-01..9999-12-31
+        # raises ValueError here, before any refresh or lookup side effect.
+        window: TemporalWindow | None = (
+            detect_temporal_window(query, anchor_date(anchor_given, now))
+            if temporal else None)
+        temporal_active = window is not None
         with self._lock:
             if (self._notes is None or self._scanned_at is None
                     or _clock() - self._scanned_at >= SCAN_TTL):
                 self.refresh()
-        now = now or datetime.now(timezone.utc)
         terms = tokenize(query)
         added = expansion_weights(expansions, terms) if expansions else {}
         sem_ranked = []
         if query.strip():
-            # Retain the full vector cache, then filter before the fusion cut.
-            sem_ranked = (self._semantic_ranking(query, wanted)
-                          if wanted
-                          else self._semantic_ranking(query))
+            # Retain the full vector cache, then apply labels, date bounds and
+            # the archive/expiry/zone visibility scope before the semantic cut.
+            semantic = self._semantic_ranking
+            if getattr(semantic, "__func__", None) is Mnemosyne._semantic_ranking:
+                sem_ranked = semantic(
+                    query, wanted,
+                    created_after=created_after_date,
+                    created_before=created_before_date,
+                    updated_after=updated_after_date,
+                    updated_before=updated_before_date,
+                    zone=zone, include_archive=include_archive,
+                    include_superseded=include_superseded)
+            else:
+                # A test or host may replace this private seam with a legacy
+                # one-argument callable; its returned ranking is still cut and
+                # filtered by the current snapshot below.
+                sem_ranked = semantic(query)
         with self._lock:
             notes = self._notes or {}
-            if not notes or not (terms or sem_ranked):
+            if not notes or not (terms or sem_ranked or temporal_active):
                 return []
 
             def eligible(s: str) -> bool:
-                """Candidate eligibility: every wanted label must resolve.
-                With no filter (None or empty) every note stays eligible, so
-                scoring and ordering never change."""
-                return not wanted or _label_ok(notes[s].get("labels"), wanted)
+                """Candidate eligibility: every wanted label must resolve and
+                every requested date bound must hold (missing/malformed dates
+                never match a requested bound). With no filter every note
+                stays eligible, so scoring and ordering never change."""
+                entry = notes[s]
+                if wanted and not _label_ok(entry.get("labels"), wanted):
+                    return False
+                if not date_filters:
+                    return True
+                return _entry_matches_date_bounds(
+                    entry, created_after=created_after_date,
+                    created_before=created_before_date,
+                    updated_after=updated_after_date,
+                    updated_before=updated_before_date)
             doclens = {s: e.get("doclen", 0) for s, e in notes.items()}
             literal = bm25_scores(terms, self._postings, doclens,
                                   self._avgdl, len(notes))
@@ -1263,10 +1434,8 @@ class Mnemosyne:
                 return (1 + W_DYN * eff / STRENGTH_CAP
                         + W_ZONE * pri.get(notes[s]["zone"], 0.0))
 
-            # inbox is stored as ""; a hand-made mixed-case folder keeps its
-            # literal name, so match the normalised name or the name as given
-            # (a filter never raises). The archive root scopes the search to
-            # every archived descendant.
+            # Precompute the zone scope once (main's plain-path shape); the
+            # per-candidate check stays cheap for the post-cut visibility pass.
             want_zones = {zone}
             archive_scope = False
             if zone is not None:
@@ -1280,21 +1449,65 @@ class Mnemosyne:
                     want_zones.add(nz)
 
             def visible(s: str) -> bool:
-                e = notes[s]
-                if _entry_expired(e, expiry_today):
+                entry = notes[s]
+                if _entry_expired(entry, expiry_today):
                     return False
                 if archive_scope:
-                    return archived_zone(e["zone"])
+                    return archived_zone(entry["zone"])
                 if zone is not None:
-                    return e["zone"] in want_zones
-                return not archived_zone(e["zone"]) or include_archive
+                    return entry["zone"] in want_zones
+                return not archived_zone(entry["zone"]) or include_archive
 
-            def active(s: str) -> bool:
-                return graph_retrieval.entry_is_active(notes[s])
+            def included(s: str) -> bool:
+                return include_superseded or not supersession.is_superseded(notes[s])
+
+            def searchable(s: str) -> bool:
+                """Visible AND eligible: applied before every candidate cut so
+                archived, expired, out-of-zone or filtered notes can never
+                consume a lexical, semantic or temporal candidate slot."""
+                return visible(s) and eligible(s) and included(s)
+
+            # The semantic ranking was cut after applying these filters to its
+            # own snapshot; guard the current snapshot too (and keep legacy
+            # one-argument test seams in line with the same rules).
+            sem_ranked = [(s, v) for s, v in sem_ranked
+                          if s in notes and searchable(s)]
+
+            # Temporal leg: active, visible and eligible notes with created or
+            # updated UTC date inside the detected inclusive window. Each
+            # note's temporal event date is its newest in-window date; newest
+            # first, ties by key, capped like every other leg.
+            temporal_ranked: list[tuple[str, float]] = []
+            temporal_meta: dict[str, tuple[int, str]] = {}
+            if temporal_active:
+                assert window is not None
+                in_window: list[tuple[str, date]] = []
+                for s, e in notes.items():
+                    if not searchable(s):
+                        continue
+                    dates = [
+                        d for d in (note_utc_date(e.get("created")),
+                                    note_utc_date(e.get("updated")))
+                        if d is not None and window.start <= d <= window.end]
+                    if dates:
+                        in_window.append((s, max(dates)))
+                in_window.sort(key=lambda sd: (-sd[1].toordinal(), sd[0]))
+                for i, (s, d) in enumerate(in_window[:FUSE_DEPTH]):
+                    # Strictly decreasing scores give each deterministic
+                    # temporal position its own RRF rank (ties already broke
+                    # by key in the sort above).
+                    temporal_ranked.append((s, -float(i)))
+                    temporal_meta[s] = (i + 1, d.isoformat())
+
+            if not (terms or sem_ranked or temporal_ranked):
+                return []
+            hybrid = bool(sem_ranked or temporal_ranked)
 
             def graph_allowed(s: str) -> bool:
-                return (visible(s) and eligible(s)
-                        and (include_superseded or active(s)))
+                # The same pre-cut visibility/eligibility rules as every other
+                # leg: labels, date bounds, archive/expiry/zone scope and
+                # supersession exclusion unless include_superseded is set.
+                return searchable(s)
 
             def lexical_order(lexical: dict[str, float]
                               ) -> list[tuple[str, float]]:
@@ -1304,7 +1517,8 @@ class Mnemosyne:
                 # boost applied after fusion would reorder them at will. The
                 # leg is cut AFTER label eligibility, so a label-restricted
                 # search can reach a note the unfiltered top-k cut drops.
-                top = sorted(((s, v) for s, v in lexical.items() if eligible(s)),
+                top = sorted(((s, v) for s, v in lexical.items()
+                              if searchable(s)),
                              key=lambda kv: kv[1], reverse=True)[:FUSE_DEPTH]
                 # equal scores fall back to the newer note, as in the core
                 return sorted(((s, v * boost(s)) for s, v in top),
@@ -1344,6 +1558,9 @@ class Mnemosyne:
                 if graph_list:
                     rankings.append(graph_list)
                     weights.append(graph_retrieval.GRAPH_WEIGHT)
+                if temporal_ranked:
+                    rankings.append(temporal_ranked)
+                    weights.append(TEMPORAL_WEIGHT)
                 fused = _rrf(rankings, weights=weights)
                 # notes that hold every original unit of the query stay first,
                 # in lexical order; fusion orders everything after them
@@ -1360,7 +1577,7 @@ class Mnemosyne:
             full: list[str] = []
             if added:
                 full = self._covering(query, terms, sorted(
-                    ((s, v) for s, v in literal.items() if eligible(s)),
+                    ((s, v) for s, v in literal.items() if searchable(s)),
                     key=lambda kv: kv[1], reverse=True)[:FUSE_DEPTH])
                 base = dict(literal)
                 for s, v in bm25_scores(list(added), self._postings, doclens,
@@ -1372,7 +1589,7 @@ class Mnemosyne:
             main_graph_hits: list[GraphHit] = []
             lexical_ranks: dict[str, int] = {}
             graph_used = False
-            if sem_ranked:
+            if hybrid:
                 base, bm_order, _, main_graph_hits = fuse(base)
                 graph_used = True
                 lexical_ranks = bm_order
@@ -1401,14 +1618,55 @@ class Mnemosyne:
             # Only a note this search can return is moved to the front: a full
             # match in another zone, archived or expired must not take a
             # candidate slot from a note the core would have returned.
-            pinned = frozenset(s for s in full if visible(s) and eligible(s))
+            pinned = frozenset(s for s in full if searchable(s))
             unranked = len(bm_order) + 1
+            # Plain lexical fast path (no temporal request, date bounds,
+            # semantic/graph leg or expansions): match main's cost by cutting
+            # the cheap label/supersession-eligible pool first and asking the
+            # more expensive visibility scope only about candidates after the
+            # cut. Main's safety net is preserved by widening in CAND-sized
+            # batches if that cut yields fewer visible notes than asked for;
+            # hidden archived/expired/out-of-zone notes then cannot hide a
+            # visible one, while normal queries make visibility calls only on
+            # the first batch. Temporal/date/semantic/graph paths below keep
+            # their full pre-cut visibility and eligibility filtering.
+            if (not temporal and not date_filters and not hybrid
+                    and not graph and not added):
+                pool = {s: v for s, v in base.items()
+                        if eligible(s) and included(s)}
+                ordered = sorted(pool.items(), key=lambda kv: (
+                    kv[0] not in pinned, -kv[1],
+                    bm_order.get(kv[0], unranked)))
+                need = min(limit, CAND)
+                fast_hits: list[dict[str, Any]] = []
+                visible_count = 0
+                for start in range(0, len(ordered), CAND):
+                    for s, bm in ordered[start:start + CAND]:
+                        if not visible(s):
+                            continue
+                        entry = notes[s]
+                        score = bm * boost(s)
+                        fast_hit = {
+                            "slug": s, "title": entry["title"],
+                            "zone": entry["zone"], "rel": entry["rel"],
+                            "type": entry["type"],
+                            "labels": entry.get("labels", []),
+                            "summary": entry["summary"],
+                            "links": entry["links"],
+                            "polarity": entry["polarity"],
+                            "score": score, "updated": entry["updated"]}
+                        fast_hit.update(supersession.declared_state_fields(entry))
+                        fast_hits.append(fast_hit)
+                        visible_count += 1
+                    if visible_count >= need:
+                        break
+                fast_hits.sort(key=lambda h: (
+                    h["slug"] in pinned, h["score"],
+                    -bm_order.get(h["slug"], unranked), h["updated"]),
+                    reverse=True)
+                return fast_hits[:limit]
             # fused ties (a note first in one leg only) go to BM25's pick
-            def included(s: str) -> bool:
-                return include_superseded or not supersession.is_superseded(notes[s])
-
-            pool = {s: v for s, v in base.items()
-                    if eligible(s) and included(s)}
+            pool = {s: v for s, v in base.items() if searchable(s)}
             cands = sorted(pool.items(), key=lambda kv: (
                 kv[0] not in pinned, -kv[1],
                 bm_order.get(kv[0], unranked)))[:CAND]
@@ -1437,6 +1695,12 @@ class Mnemosyne:
                                        if graph_hit is not None else None),
                     }
                 hit.update(supersession.declared_state_fields(e))
+                if temporal_active:
+                    assert window is not None
+                    meta = temporal_meta.get(s)
+                    hit["temporal_rank"] = meta[0] if meta is not None else None
+                    hit["temporal_date"] = meta[1] if meta is not None else None
+                    hit["temporal_window"] = window.as_dict()
                 hits.append(hit)
             hits.sort(key=lambda h: (h["slug"] in pinned, h["score"],
                                      -bm_order.get(h["slug"], unranked),

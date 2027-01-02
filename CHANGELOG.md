@@ -4,6 +4,59 @@
 
 ### Added
 
+- Opt-in deterministic temporal retrieval arm and structured date filters
+  (stdlib only, no model/NLU). `Mnemosyne.search` and `VaultMemory.search`
+  accept optional `created_after`/`created_before`/`updated_after`/
+  `updated_before` — strict inclusive `YYYY-MM-DD` UTC bounds on note metadata
+  (missing/malformed fields never match; non-string or malformed bounds raise
+  `ValueError` before refresh/lookup) — plus `temporal: bool = False` and
+  `time_anchor` (date/datetime/ISO string, default UTC date of `now`). MCP
+  `memory_search`, Hermes `birkin_memory_search`, CLI `mnemosyne search`
+  (`--temporal`, `--anchor`/`--time-anchor`, `--created-after` etc.) and the
+  store `recall` methods forward the same options with strict surface
+  validation. The temporal arm recognises only documented English/Italian
+  phrases (`today`/`oggi`, `yesterday`/`ieri`, `this week`/`questa settimana`,
+  `last week`/`settimana scorsa`, `last N days`/`ultimi N giorni` for N 1..365,
+  `this month`/`questo mese`, `last month`/`mese scorso`) and embedded ISO
+  dates; weeks start Monday, months are calendar months. No phrase means no
+  arm and an unchanged default result. Candidates are active/visible notes with
+  `created` or `updated` UTC date inside the inclusive window, ranked by newest
+  in-window date then key (cap `FUSE_DEPTH=100`) and fused through RRF with
+  `TEMPORAL_WEIGHT=1.0` beside lexical (1.0) and optional semantic (0.4, or
+  1.0 for mostly Han/kana); exact full-lexical-cover pins stay ahead and
+  temporal-only hits cannot bypass labels/zone/archive/expiry/date filters.
+  When a window is detected hits add `temporal_rank`, `temporal_date` and
+  `temporal_window`; off/no-window payloads are unchanged, budgets count the
+  complete hits, and search never records access. Added
+  `benchmarks/temporal/` as an opt-in synthetic micro-benchmark (default 0/17
+  queries hit, temporal arm 132 hits on 17/17, all in-window) — mechanism
+  evidence only, not a real-vault quality or vendor claim. README, README.ko
+  and Hermes README document the options and limits.
+- Hardened the temporal arm and date filters after review.
+  Visibility/eligibility (labels, date bounds, archive scope/`include_archive`,
+  expiry, zone) now filters lexical, semantic and temporal candidates BEFORE
+  every candidate cut, so archived, expired or out-of-zone high-scoring notes
+  cannot consume candidate slots and hide the one active result (for example
+  one active note dated `today` plus 35 archived notes containing `today`
+  returns the active note). Date bounds, labels, zone and visibility also
+  reach `_semantic_ranking` and are applied before its top-`FUSE_DEPTH` cut,
+  so 150 older semantically high notes no longer hide the one recent match
+  with `updated_after` (all four `created_*`/`updated_*` bounds apply). A
+  recognised temporal phrase whose calendar arithmetic would leave
+  `0001-01-01..9999-12-31` for an extreme `time_anchor` (for example
+  `0001-01-01` with `yesterday`/`last week`, or `9999-12-01` with
+  `this month`) now raises a clear `ValueError` before refresh/lookup instead
+  of `OverflowError`, mapped to MCP `ToolError`, Hermes `InvalidArgument` and
+  CLI exit 2; normal windows on representable boundary days still work.
+- Guarded year-boundary UTC conversion for offset datetime strings: ISO
+  datetimes whose UTC conversion would leave `0001-01-01..9999-12-31` (for
+  example `0001-01-01T00:00:00+09:00` or `9999-12-31T23:59:59-09:00`) return
+  `None` from note-date parsing, so such notes are treated as
+  missing/malformed and never match date filters or the temporal arm and never
+  crash plain, temporal or date-filtered search. As `time_anchor` the same
+  strings raise a clear `ValueError` with `temporal=true` or `temporal=false`
+  (MCP `ToolError`, Hermes `InvalidArgument`, CLI exit 2 without traceback),
+  never `OverflowError`; normal timezone conversions are unchanged.
 - Evidence-grounded observation notes (opt-in generator, zero model in core).
   New stdlib module `birkin_mnemosyne.observations` with lazy package exports,
   `ObservationOutcome`/`ObservationError`, `mechanical_observation_catalog`,
@@ -282,6 +335,10 @@ migration remain library-only through `SqliteStore`.
 - One damaged note header no longer stops every search of the vault. A number
   with more digits than Python reads, or lists nested more than 32 deep, stay
   text; a header indented past the recursion limit gives no metadata.
+- Plain default search no longer loses an active note behind archived ones:
+  the cut-first lexical path widens its candidate pool when fewer visible
+  notes than requested survive the cut, while ordinary queries keep main's
+  fast path and results.
 
 ### Unchanged
 

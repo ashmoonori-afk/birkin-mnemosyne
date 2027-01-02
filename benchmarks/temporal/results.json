@@ -1,0 +1,231 @@
+{
+  "fixture": {
+    "notes": 240,
+    "date_range": [
+      "2026-08-01",
+      "2026-10-11"
+    ],
+    "body_words": "fixed vocabulary, no temporal phrase or ISO date",
+    "seed": 20261229,
+    "limit": 8
+  },
+  "queries": 17,
+  "default_arm": {
+    "queries_with_hits": 0,
+    "hits": 0,
+    "all_hits_omit_temporal_fields": true
+  },
+  "temporal_arm": {
+    "queries_with_hits": 17,
+    "hits": 132,
+    "temporal_only_new_hits": 132,
+    "hits_with_expected_window": 132,
+    "hits_with_temporal_date_inside_window": 132
+  },
+  "latency_ms_warm": {
+    "samples_per_arm": 850,
+    "default": {
+      "median": 0.0566,
+      "p95": 0.0677
+    },
+    "temporal": {
+      "median": 1.234,
+      "p95": 1.4662
+    }
+  },
+  "per_query": [
+    {
+      "query": "today",
+      "anchor": "2026-10-11",
+      "window": {
+        "start": "2026-10-11",
+        "end": "2026-10-11"
+      },
+      "default_hits": 0,
+      "temporal_hits": 8,
+      "temporal_only_new_hits": 8
+    },
+    {
+      "query": "oggi",
+      "anchor": "2026-10-11",
+      "window": {
+        "start": "2026-10-11",
+        "end": "2026-10-11"
+      },
+      "default_hits": 0,
+      "temporal_hits": 8,
+      "temporal_only_new_hits": 8
+    },
+    {
+      "query": "yesterday",
+      "anchor": "2026-10-11",
+      "window": {
+        "start": "2026-10-10",
+        "end": "2026-10-10"
+      },
+      "default_hits": 0,
+      "temporal_hits": 8,
+      "temporal_only_new_hits": 8
+    },
+    {
+      "query": "ieri",
+      "anchor": "2026-10-11",
+      "window": {
+        "start": "2026-10-10",
+        "end": "2026-10-10"
+      },
+      "default_hits": 0,
+      "temporal_hits": 8,
+      "temporal_only_new_hits": 8
+    },
+    {
+      "query": "this week",
+      "anchor": "2026-10-11",
+      "window": {
+        "start": "2026-10-05",
+        "end": "2026-10-11"
+      },
+      "default_hits": 0,
+      "temporal_hits": 8,
+      "temporal_only_new_hits": 8
+    },
+    {
+      "query": "questa settimana",
+      "anchor": "2026-10-11",
+      "window": {
+        "start": "2026-10-05",
+        "end": "2026-10-11"
+      },
+      "default_hits": 0,
+      "temporal_hits": 8,
+      "temporal_only_new_hits": 8
+    },
+    {
+      "query": "last week",
+      "anchor": "2026-10-11",
+      "window": {
+        "start": "2026-09-28",
+        "end": "2026-10-04"
+      },
+      "default_hits": 0,
+      "temporal_hits": 8,
+      "temporal_only_new_hits": 8
+    },
+    {
+      "query": "settimana scorsa",
+      "anchor": "2026-10-11",
+      "window": {
+        "start": "2026-09-28",
+        "end": "2026-10-04"
+      },
+      "default_hits": 0,
+      "temporal_hits": 8,
+      "temporal_only_new_hits": 8
+    },
+    {
+      "query": "last 3 days",
+      "anchor": "2026-10-11",
+      "window": {
+        "start": "2026-10-09",
+        "end": "2026-10-11"
+      },
+      "default_hits": 0,
+      "temporal_hits": 8,
+      "temporal_only_new_hits": 8
+    },
+    {
+      "query": "ultimi 3 giorni",
+      "anchor": "2026-10-11",
+      "window": {
+        "start": "2026-10-09",
+        "end": "2026-10-11"
+      },
+      "default_hits": 0,
+      "temporal_hits": 8,
+      "temporal_only_new_hits": 8
+    },
+    {
+      "query": "last 7 days",
+      "anchor": "2026-10-11",
+      "window": {
+        "start": "2026-10-05",
+        "end": "2026-10-11"
+      },
+      "default_hits": 0,
+      "temporal_hits": 8,
+      "temporal_only_new_hits": 8
+    },
+    {
+      "query": "ultimi 7 giorni",
+      "anchor": "2026-10-11",
+      "window": {
+        "start": "2026-10-05",
+        "end": "2026-10-11"
+      },
+      "default_hits": 0,
+      "temporal_hits": 8,
+      "temporal_only_new_hits": 8
+    },
+    {
+      "query": "this month",
+      "anchor": "2026-10-11",
+      "window": {
+        "start": "2026-10-01",
+        "end": "2026-10-31"
+      },
+      "default_hits": 0,
+      "temporal_hits": 8,
+      "temporal_only_new_hits": 8
+    },
+    {
+      "query": "questo mese",
+      "anchor": "2026-10-11",
+      "window": {
+        "start": "2026-10-01",
+        "end": "2026-10-31"
+      },
+      "default_hits": 0,
+      "temporal_hits": 8,
+      "temporal_only_new_hits": 8
+    },
+    {
+      "query": "last month",
+      "anchor": "2026-10-11",
+      "window": {
+        "start": "2026-09-01",
+        "end": "2026-09-30"
+      },
+      "default_hits": 0,
+      "temporal_hits": 8,
+      "temporal_only_new_hits": 8
+    },
+    {
+      "query": "mese scorso",
+      "anchor": "2026-10-11",
+      "window": {
+        "start": "2026-09-01",
+        "end": "2026-09-30"
+      },
+      "default_hits": 0,
+      "temporal_hits": 8,
+      "temporal_only_new_hits": 8
+    },
+    {
+      "query": "2026-09-15",
+      "anchor": "2026-10-11",
+      "window": {
+        "start": "2026-09-15",
+        "end": "2026-09-15"
+      },
+      "default_hits": 0,
+      "temporal_hits": 4,
+      "temporal_only_new_hits": 4
+    }
+  ],
+  "environment": {
+    "python": "3.14.9",
+    "platform": "Windows-11-10.0.26300-SP0",
+    "timestamp_utc": "2026-12-29T09:05:58+00:00"
+  },
+  "scope": "synthetic mechanism measurement only; not a real-vault quality claim, not a vendor comparison, and no natural-language understanding beyond the documented phrase list"
+}
