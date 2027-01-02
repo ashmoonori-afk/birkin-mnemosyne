@@ -1160,10 +1160,43 @@ def test_temporal_only_active_note_is_not_hidden_by_archived_lexical_candidates(
     assert selected[0]["temporal_rank"] == 1
 
 
+def test_default_search_keeps_active_note_with_query_word_ahead_of_archived_noise(
+        tmp_path):
+    # Owner's default-search fixture: the active note also contains the query
+    # word, while 40 archived high-term-frequency notes outrank it in raw BM25.
+    # No temporal/date flags are used, so the plain fast path cuts first and
+    # widens after the cut until the visible active note is reached.
+    write_note(tmp_path, "active-note", "today active report body",
+               created="2026-10-11", updated="2026-10-11", title="Active note")
+    for i in range(40):
+        write_note(tmp_path, f"archived-{i:02d}", "today today today",
+                   created="2026-01-01", updated="2026-01-01", zone="_archive")
+    dex = mnemosyne.Mnemosyne(tmp_path)
+    hits = dex.search("today", now=NOW, limit=8)
+    assert slugs(hits) == ["active-note"]
+    assert all("temporal_rank" not in hit and "retrieval" not in hit
+               for hit in hits)
+    # The same held when the active note is low-scoring but still visible.
+    assert [hit["slug"] for hit in dex.search(
+        "today", now=NOW, limit=20, zone="inbox")] == ["active-note"]
+    # When the active note lacks the query word, default lexical search cannot
+    # invent it from its date alone; only the opt-in temporal arm finds it.
+    write_note(tmp_path, "active-date-only", "binary body",
+               created="2026-10-11", updated="2026-10-11",
+               title="Active date only")
+    dex.refresh()
+    assert {hit["slug"] for hit in dex.search(
+        "today", now=NOW, limit=8, zone="inbox")} == {"active-note"}
+    date_hits = dex.search("today", now=NOW, temporal=True,
+                           time_anchor=ANCHOR, zone="inbox", limit=10)
+    assert "active-date-only" in slugs(date_hits)
+
+
 @pytest.mark.parametrize("hidden, search_kwargs", [
     ("archive", {}),
     ("expired", {}),
     ("zone", {"zone": "work"}),
+    ("superseded", {}),
 ])
 def test_hidden_notes_do_not_consume_lexical_candidate_slots(
         tmp_path, hidden, search_kwargs):
@@ -1176,8 +1209,11 @@ def test_hidden_notes_do_not_consume_lexical_candidate_slots(
             kwargs["zone"] = "_archive"
         elif hidden == "expired":
             kwargs["expires_at"] = "2000-01-01"
-        else:
+        elif hidden == "zone":
             kwargs["zone"] = "other"
+        else:
+            kwargs["superseded_by"] = "knowledge/replacement.md"
+            kwargs["superseded_at"] = "2026-01-02T00:00:00+00:00"
         write_note(tmp_path, f"hidden-{i:02d}", "today today today",
                    created="2026-01-01", updated="2026-01-01", **kwargs)
     dex = mnemosyne.Mnemosyne(tmp_path)

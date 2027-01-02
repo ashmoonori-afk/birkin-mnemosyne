@@ -1434,10 +1434,29 @@ class Mnemosyne:
                 return (1 + W_DYN * eff / STRENGTH_CAP
                         + W_ZONE * pri.get(notes[s]["zone"], 0.0))
 
+            # Precompute the zone scope once (main's plain-path shape); the
+            # per-candidate check stays cheap for the post-cut visibility pass.
+            want_zones = {zone}
+            archive_scope = False
+            if zone is not None:
+                try:
+                    nz = normalize_zone(zone, allow_archive=True)
+                except ValueError:
+                    nz = None
+                if nz == ARCHIVE_ZONE:
+                    archive_scope = True
+                elif nz is not None:
+                    want_zones.add(nz)
+
             def visible(s: str) -> bool:
-                return _entry_in_scope(
-                    notes[s], zone=zone, include_archive=include_archive,
-                    expiry_today=expiry_today)
+                entry = notes[s]
+                if _entry_expired(entry, expiry_today):
+                    return False
+                if archive_scope:
+                    return archived_zone(entry["zone"])
+                if zone is not None:
+                    return entry["zone"] in want_zones
+                return not archived_zone(entry["zone"]) or include_archive
 
             def included(s: str) -> bool:
                 return include_superseded or not supersession.is_superseded(notes[s])
@@ -1601,6 +1620,51 @@ class Mnemosyne:
             # candidate slot from a note the core would have returned.
             pinned = frozenset(s for s in full if searchable(s))
             unranked = len(bm_order) + 1
+            # Plain lexical fast path (no temporal request, date bounds,
+            # semantic/graph leg or expansions): match main's cost by cutting
+            # the cheap label/supersession-eligible pool first and asking the
+            # more expensive visibility scope only about candidates after the
+            # cut. Main's safety net is preserved by widening in CAND-sized
+            # batches if that cut yields fewer visible notes than asked for;
+            # hidden archived/expired/out-of-zone notes then cannot hide a
+            # visible one, while normal queries make visibility calls only on
+            # the first batch. Temporal/date/semantic/graph paths below keep
+            # their full pre-cut visibility and eligibility filtering.
+            if (not temporal and not date_filters and not hybrid
+                    and not graph and not added):
+                pool = {s: v for s, v in base.items()
+                        if eligible(s) and included(s)}
+                ordered = sorted(pool.items(), key=lambda kv: (
+                    kv[0] not in pinned, -kv[1],
+                    bm_order.get(kv[0], unranked)))
+                need = min(limit, CAND)
+                fast_hits: list[dict[str, Any]] = []
+                visible_count = 0
+                for start in range(0, len(ordered), CAND):
+                    for s, bm in ordered[start:start + CAND]:
+                        if not visible(s):
+                            continue
+                        entry = notes[s]
+                        score = bm * boost(s)
+                        fast_hit = {
+                            "slug": s, "title": entry["title"],
+                            "zone": entry["zone"], "rel": entry["rel"],
+                            "type": entry["type"],
+                            "labels": entry.get("labels", []),
+                            "summary": entry["summary"],
+                            "links": entry["links"],
+                            "polarity": entry["polarity"],
+                            "score": score, "updated": entry["updated"]}
+                        fast_hit.update(supersession.declared_state_fields(entry))
+                        fast_hits.append(fast_hit)
+                        visible_count += 1
+                    if visible_count >= need:
+                        break
+                fast_hits.sort(key=lambda h: (
+                    h["slug"] in pinned, h["score"],
+                    -bm_order.get(h["slug"], unranked), h["updated"]),
+                    reverse=True)
+                return fast_hits[:limit]
             # fused ties (a note first in one leg only) go to BM25's pick
             pool = {s: v for s, v in base.items() if searchable(s)}
             cands = sorted(pool.items(), key=lambda kv: (

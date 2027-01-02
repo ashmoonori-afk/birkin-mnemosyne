@@ -335,6 +335,10 @@ migration remain library-only through `SqliteStore`.
 - One damaged note header no longer stops every search of the vault. A number
   with more digits than Python reads, or lists nested more than 32 deep, stay
   text; a header indented past the recursion limit gives no metadata.
+- Plain default search no longer loses an active note behind archived ones:
+  the cut-first lexical path widens its candidate pool when fewer visible
+  notes than requested survive the cut, while ordinary queries keep main's
+  fast path and results.
 
 ### Unchanged
 

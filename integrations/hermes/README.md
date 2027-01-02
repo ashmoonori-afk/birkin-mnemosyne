@@ -545,6 +545,10 @@ natural-language understanding is involved.
   these complete hits automatically. Searching and the temporal arm never
   record a use.
 
+Plain lexical searches without temporal/date/graph options keep the cut-first
+fast path: visibility is checked after the candidate cut and the pool widens
+only when fewer visible hits than requested survive.
+
 See the
 [main README temporal section](../../README.md#temporal-retrieval-and-date-filters-opt-in)
 for the exact windows, constants and validation behavior, and

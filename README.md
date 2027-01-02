@@ -384,6 +384,15 @@ not a temporal arm: they never change scores or tie rules among eligible notes
 lexical order among what remains). With no bound the search payload and
 ordering are exactly as before.
 
+Plain lexical search with no temporal request, date bounds, semantic/graph
+arm or expansions keeps a cut-first fast path: cheap label and supersession
+eligibility is applied before the `CAND` cut, archive/expiry/zone visibility
+is checked only on the cut candidates, and the pool widens in `CAND`-sized
+batches only when fewer visible hits than requested survive. Normal plain
+queries therefore match main's results, scores, order and visibility-check
+count, while an active note ranked behind archived/expired/out-of-zone noise
+is still recovered.
+
 **Temporal arm.** Pass `temporal=True` (MCP/Hermes `temporal: true`, CLI
 `--temporal`) to add an opt-in temporal leg fused by reciprocal rank fusion.
 The query is scanned case-insensitively with word boundaries for only these
