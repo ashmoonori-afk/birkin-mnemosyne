@@ -16,6 +16,7 @@ raising.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 from typing import Any
 
 
@@ -62,32 +63,57 @@ def _indent(s: str) -> int:
     return len(s) - len(s.lstrip(" "))
 
 
-def _split_commas(s: str, quotes: bool = True) -> list[str]:
-    out, depth, buf = [], 0, []
-    in_str = esc = False
-    for ch in s:
-        if in_str:   # inside a double-quoted token: commas/brackets are text
-            buf.append(ch)
+def _has_closing_single_quote(s: str, start_idx: int, *, flow: bool) -> bool:
+    """Return True if a single quote at ``start_idx`` closes at a token boundary."""
+    j = start_idx + 1
+    n = len(s)
+    while j < n:
+        if s[j] == "'":
+            if j + 1 < n and s[j + 1] == "'":
+                j += 2
+                continue
+            after = s[j + 1] if j + 1 < n else ""
+            if not after or after in " \t" or (flow and after in ",]"):
+                return True
+            return False
+        j += 1
+    return False
+
+
+def _unquoted(s: str, *, flow: bool) -> Iterator[tuple[int, str]]:
+    """Yield characters outside quoted values. An apostrophe in plain text
+    or an unclosed leading apostrophe (e.g. ``'90s``) doesn't start a string."""
+    quote, esc, start = "", False, True
+    for i, ch in enumerate(s):
+        if quote:
             if esc:
                 esc = False
-            elif ch == "\\":
+            elif (quote == '"' and ch == "\\") or (quote == "'" and s.startswith("''", i)):
                 esc = True
-            elif ch == '"':
-                in_str = False
-            continue
-        if quotes and ch == '"' and not "".join(buf).strip():
-            in_str = True
-        elif ch in "[{":
+            elif ch == quote:
+                quote = ""
+        elif start and ch == '"':
+            quote, start = ch, False
+        elif start and ch == "'" and _has_closing_single_quote(s, i, flow=flow):
+            quote, start = ch, False
+        else:
+            if ch not in " \t":
+                start = flow and ch in "[,"
+            yield i, ch
+
+
+def _split_commas(s: str, quotes: bool = True) -> list[str]:
+    out, depth, start = [], 0, 0
+    chars = _unquoted(s, flow=True) if quotes else enumerate(s)
+    for i, ch in chars:
+        if ch in "[{":
             depth += 1
         elif ch in "]}":
             depth -= 1
-        if ch == "," and depth == 0:
-            out.append("".join(buf))
-            buf = []
-        else:
-            buf.append(ch)
-    if buf:
-        out.append("".join(buf))
+        elif ch == "," and depth == 0:
+            out.append(s[start:i])
+            start = i + 1
+    out.append(s[start:])
     return [x.strip() for x in out if x.strip()]
 
 
@@ -98,23 +124,164 @@ _FLOAT_RE = re.compile(r"-?(?:0|[1-9]\d*)\.\d+")
 _MAX_LIST_DEPTH = 32   # deeper than any real header; the rest stays text
 
 
-def _without_comment(s: str) -> str:
-    """One line of an inline list without its trailing comment. A ``#`` inside
-    a quoted item is text."""
-    quote, esc = "", False
-    for i, ch in enumerate(s):
-        if quote:
-            if esc:
-                esc = False
-            elif ch == "\\" and quote == '"':
-                esc = True
-            elif ch == quote:
-                quote = ""
-        elif ch in "\"'" and s[:i].rstrip()[-1:] in ("", "[", ","):
-            quote = ch
-        elif ch == "#" and (i == 0 or s[i - 1].isspace()):
+def _without_comment(s: str, *, flow: bool = False) -> str:
+    """Drop a separated YAML comment, keeping quoted hashes and URL fragments."""
+    if "#" not in s:
+        return s
+    flow = flow or s.startswith("[")
+    for i, ch in _unquoted(s, flow=flow):
+        if ch == "#" and (i == 0 or s[i - 1] in " \t"):
             return s[:i].rstrip()
     return s
+
+
+def _flow_depth(s: str, initial: int = 0) -> int:
+    depth = initial
+    for _, ch in _unquoted(s, flow=True):
+        if ch == "[":
+            depth += 1
+        elif ch == "]":
+            depth -= 1
+    return depth
+
+
+def _close_flow_with_hashtags(s: str, initial_depth: int = 0) -> str | None:
+    """Strip a trailing comment after balanced `]` while preserving `#tag` items."""
+    depth = initial_depth
+    saw_close = False
+    for i, ch in _unquoted(s, flow=True):
+        if ch == "#" and (i == 0 or s[i - 1] in " \t"):
+            if depth == 0:
+                out = s[:i].rstrip()
+                return out if saw_close and out.endswith("]") else None
+            # Only treat `#...` inside brackets as a hashtag when not `# ` / `##`.
+            nxt = s[i + 1:i + 2]
+            if not nxt or nxt in " \t#":
+                return None
+        elif ch == "[":
+            depth += 1
+        elif ch == "]":
+            depth -= 1
+            saw_close = True
+            if depth < 0:
+                return None
+    out = s.rstrip()
+    return out if depth == 0 and saw_close and out.endswith("]") else None
+
+
+def _has_flow_continuation(lines: list[str], start: int) -> bool:
+    """True when the next content line continues a multiline flow list."""
+    for j in range(start, len(lines)):
+        line = lines[j]
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if stripped.startswith("]"):
+            return True
+        if not line[:1].isspace():
+            return False
+        if stripped.startswith("- ") or stripped == "-":
+            return False
+        key, sep, val = stripped.partition(":")
+        if (sep and key.strip() and not stripped.startswith("[")
+                and (not val or val[0] in " \t") and _without_comment(key) == key):
+            return _flow_depth(_without_comment(val.strip(), flow=True)) < 0
+        return True
+    return False
+
+
+def _strip_inline_comment(raw: str, *, flow: bool = False) -> str:
+    """Strip a trailing inline comment while keeping hand-typed scalar hashtags."""
+    value = _without_comment(raw, flow=flow)
+    if value == raw or re.match(r"#[^\s#]", raw):
+        return raw
+    return value
+
+
+def _raw_brackets_closed(s: str) -> bool:
+    depth = 0
+    for ch in s:
+        if ch == "[":
+            depth += 1
+        elif ch == "]":
+            depth -= 1
+            if depth < 0:
+                return False
+    return depth == 0
+
+
+def _is_legacy_quoted_list_pass(
+    s: str, *, quotes: bool, depth: int = 0
+) -> tuple[bool, bool]:
+    """Return (is_legacy_quoted, saw_unclosed_nested_list)."""
+    if depth >= _MAX_LIST_DEPTH or not (s.startswith("[") and s.endswith("]")):
+        return False, False
+    inner = s[1:-1].strip()
+    if not inner:
+        return False, False
+    broken_nested = False
+    for x in _split_commas(inner, quotes=quotes):
+        if x.startswith('"') and not _QUOTED_RE.fullmatch(x):
+            return True, broken_nested
+        if x.startswith("["):
+            if not x.endswith("]"):
+                broken_nested = True
+            else:
+                legacy, sub_broken = _is_legacy_quoted_list_pass(
+                    x, quotes=quotes, depth=depth + 1
+                )
+                if legacy:
+                    return True, True
+                broken_nested = broken_nested or sub_broken
+    return False, broken_nested
+
+
+def _is_legacy_quoted_list(s: str) -> bool:
+    if '"' not in s or not (s.startswith("[") and s.endswith("]")):
+        return False
+    legacy, broken_nested = _is_legacy_quoted_list_pass(s, quotes=True)
+    if legacy:
+        return True
+    if not broken_nested or '\\"' not in s or not _raw_brackets_closed(s):
+        return False
+    return _is_legacy_quoted_list_pass(s, quotes=False)[0]
+
+
+def _read_value(lines: list[str], i: int, value: str) -> tuple[str, int]:
+    """Read the value before deciding whether an empty field opens a block."""
+    raw = value.strip()
+    if raw.startswith("["):
+        strict = _without_comment(raw, flow=True)
+        if strict == raw or _flow_depth(strict) <= 0 or _is_legacy_quoted_list(strict):
+            value = strict
+        elif not _has_flow_continuation(lines, i + 1):
+            closed = _close_flow_with_hashtags(raw)
+            value = closed if closed is not None else strict
+        else:
+            value = strict
+    else:
+        value = _strip_inline_comment(raw)
+    i += 1
+    if not value.startswith("[") or _is_legacy_quoted_list(value):
+        return value, i
+    parts, depth = [value], 0
+    while i < len(lines):
+        line = lines[i]
+        if line.strip() and not line[:1].isspace() and not line.startswith(("#", "]")):
+            break
+        # A closing bracket before a comment can belong to an inner list.
+        depth = _flow_depth(parts[-1], depth)
+        if depth <= 0 or _is_legacy_quoted_list(" ".join(parts).rstrip()):
+            break
+        stripped = line.strip()
+        clean = _without_comment(stripped, flow=True)
+        if clean != stripped and not _has_flow_continuation(lines, i + 1):
+            closed = _close_flow_with_hashtags(stripped, depth)
+            if closed is not None:
+                clean = closed
+        parts.append(clean)
+        i += 1
+    return " ".join(parts).rstrip(), i
 
 
 def _parse_value(s: str, depth: int = 0) -> Any:
@@ -122,7 +289,7 @@ def _parse_value(s: str, depth: int = 0) -> Any:
     if len(s) >= 2 and s[0] in "\"'" and s[-1] == s[0]:
         if s[0] == '"':   # only \\ and \" are escapes; old data has neither
             return _UNESCAPE_RE.sub(r"\1", s[1:-1])
-        return s[1:-1]
+        return s[1:-1].replace("''", "'")
     if depth < _MAX_LIST_DEPTH and s.startswith("[") and s.endswith("]"):
         inner = s[1:-1].strip()
         if not inner:
@@ -172,18 +339,20 @@ def _parse_block(lines: list[str], i: int, base: int):
             if result is None:
                 result = []
             item = content[2:].strip()
-            if ":" in item and not item.startswith("["):
-                key, _, val = item.partition(":")
-                entry: dict[str, Any] = {}
-                if val.strip():
-                    entry[key.strip()] = _parse_value(val)
-                sub, i = _parse_block(lines, i + 1, ind + 2)
-                if isinstance(sub, dict):
-                    entry.update(sub)
-                result.append(entry)
+            key, sep, val = item.partition(":")
+            if (sep and (not val or val[0] in " \t") and not item.startswith(("[", "'", '"'))
+                    and _without_comment(key) == key):
+                # Parse "- key: value" as a mapping at the item's actual column.
+                col = ind + 2 + len(content[2:]) - len(content[2:].lstrip(" "))
+                lines[i] = " " * col + item
+                entry, i = _parse_block(lines, i, col)
             else:
-                result.append(_parse_value(item))
-                i += 1
+                item, i = _read_value(lines, i, item)
+                if item:
+                    entry = _parse_value(item)
+                else:
+                    entry, i = _parse_block(lines, i, ind + 1)
+            result.append(entry)
             continue
 
         # mapping entry
@@ -191,24 +360,17 @@ def _parse_block(lines: list[str], i: int, base: int):
             result = {}
         key, _, val = content.partition(":")
         key = key.strip()
-        val = val.strip()
+        val, i = _read_value(lines, i, val)
         if val:
-            i += 1
-            if val.startswith("[") and not val.endswith("]"):
-                # A comment follows the list, or it goes on over indented lines.
-                val = _without_comment(val)
-                while not val.endswith("]") and i < len(lines) and lines[i][:1].isspace():
-                    val = f"{val} {_without_comment(lines[i].strip())}".rstrip()
-                    i += 1
             result[key] = _parse_value(val)
         else:
-            end = i + 1
+            end = i
             while end < len(lines) and (
                     not lines[end].strip() or lines[end].lstrip().startswith("#")
                     or _indent(lines[end]) > ind
                     or _indent(lines[end]) == ind and lines[end].lstrip().startswith("- ")):
                 end += 1   # a list may sit at the indentation of its key
-            sub, _ = _parse_block(lines[i + 1:end], 0, ind)
+            sub, _ = _parse_block(lines[i:end], 0, ind)
             result[key] = {} if sub is None else sub
             i = end
     return result, i
