@@ -12,6 +12,7 @@ import re
 from dataclasses import dataclass
 from typing import Final
 
+from .frontmatter import _read_value
 from .graph_retrieval import AUTO_LINK_RE
 
 BOM: Final = b"\xef\xbb\xbf"
@@ -70,16 +71,25 @@ def inspect(raw: bytes) -> HeaderScan:
         if key != LABELS_KEY.decode("ascii"):
             continue
         labels_index = offset + 1
+        if rest and not rest.startswith(b"#"):
+            # An inline list that goes on below: an edit of one line would cut it.
+            if rest.startswith(b"["):
+                following_flow = next((
+                    item for item in header[offset + 1:]
+                    if item.strip() and not item.startswith(b"#")
+                ), b"")
+                if following_flow[:1] in (b" ", b"\t", b"]"):
+                    tail = [
+                        item.decode("utf-8", errors="replace").rstrip("\r\n")
+                        for item in header[offset:]
+                    ]
+                    _, end = _read_value(tail, 0, rest.decode("utf-8", errors="replace"))
+                    labels_multiline = end > 1
+            continue
         following = next((
             item for item in header[offset + 1:]
             if item.strip() and not item.lstrip().startswith(b"#")
         ), b"")
-        if rest and not rest.startswith(b"#"):
-            # An inline list that goes on below: an edit of one line would cut it.
-            labels_multiline = (
-                rest.startswith(b"[") and following[:1] in (b" ", b"\t")
-                and not rest.partition(b" #")[0].rstrip().endswith(b"]"))
-            continue
         labels_multiline = following[:1] in (b" ", b"\t") or following.startswith(b"- ")
         labels_empty_scalar = not labels_multiline
     joined = b"".join(header)
@@ -146,7 +156,7 @@ def other_fields(raw: bytes, owned: frozenset[bytes]) -> str:
         keep = True
         for line in scan.lines[1:scan.close_index]:
             comment = line.lstrip().startswith(b"#")   # never starts a field
-            if line.strip() and not comment and line[:1] not in (b" ", b"\t", b"-"):
+            if line.strip() and not comment and line[:1] not in (b" ", b"\t", b"-", b"]"):
                 keep = line.partition(b":")[0].strip() not in owned
             if comment or keep and line.strip():
                 kept.append(line.rstrip(b"\r\n") + b"\n")

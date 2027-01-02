@@ -62,6 +62,15 @@ def test_unchanged_notes_are_not_reparsed_on_load(tmp_path, monkeypatch):
     assert mnemosyne.Mnemosyne(vault).search("kimchi 배추")
 
 
+def test_rebuilds_cached_polarity_from_before_inline_comments(tmp_path):
+    (tmp_path / "plan.md").write_bytes(b"---\npolarity: negative # never retry\n---\nBody")
+    notes = mnemosyne.Mnemosyne(tmp_path).entries()
+    notes["plan"]["polarity"] = "negative # never retry"
+    stale = json.dumps({"version": mnemosyne.INDEX_VERSION - 1, "notes": notes}).encode()
+    (tmp_path / mnemosyne.INDEX_FILE).write_bytes(zlib.compress(stale))
+    assert mnemosyne.Mnemosyne(tmp_path).entries()["plan"]["polarity"] == "negative"
+
+
 @pytest.mark.parametrize("damage", [
     lambda blob: b"\x78\x01garbage",
     lambda blob: blob[: len(blob) // 2],
