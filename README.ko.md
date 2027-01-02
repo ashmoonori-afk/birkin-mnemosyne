@@ -955,11 +955,12 @@ mtime 키 캐시가 매 턴 실행에 도움이 되겠지만 이번 변경에서
 ## 근거·출처(provenance) 메타데이터 (계약만, 모델 없음)
 
 노트에는 주장이 어떻게 알려졌는지와 어떤 정확한 구절이 뒷받침하는지 선택적
-frontmatter로 적을 수 있습니다. 이번 릴리스는 계약을 정의하고 읽기만 합니다.
-provenance를 생성하지 않고 `write_note`도 바꾸지 않으며 모델, API 키, 네트워크
-호출을 쓰지 않습니다. 검증기는 형태·범위·해시·최소 근거 개수만 검사하며 주장이
-참인지 인용이 정확한지는 판단하지 않습니다. `source`는 제공된 값(노트 키, 제목,
-볼트 상대 경로 또는 다른 노트 식별자)으로만 기록되고 아직 노트로 해석되지 않습니다.
+frontmatter로 적을 수 있습니다. 이 읽기 계약은 그 메타데이터를 정의하고 읽으며,
+`write_note`/`memory_remember`는 바뀌지 않고 모델·API 키·네트워크 호출을 쓰지
+않습니다. 검증기는 형태·범위·해시·최소 근거 개수만 검사하며 주장이 참인지 인용이
+정확한지는 판단하지 않습니다. 이 읽기 표면에서 `source`는 제공된 값(노트 키, 제목,
+볼트 상대 경로 또는 다른 노트 식별자)으로 기록됩니다. 다음 절의 선택적 관찰
+생성기가 출처를 해석하고 파생 노트를 쓰는 별도 단계입니다.
 
 | `basis` | 최소 근거 |
 |---|---|
@@ -1005,7 +1006,9 @@ generated_at: "2026-12-24"
 마지막 세 함수는 구문 분석된 메타데이터, 노트 전체 텍스트, 또는 provenance를 선언한
 텍스트에서만 평면 읽기 표면을 만듭니다. provenance
 키를 선언했지만 해석할 수 없는 헤더는 필드가 없는 노트로 보지 않고 잘못된 것으로
-보고합니다. 쓰기 시 provenance 생성과 source 해석은 다음 단계에 남겨 둡니다.
+보고합니다. 일반 `write_note`/`memory_remember` 경로는 여전히 provenance를
+생성하거나 source를 해석하지 않습니다. 아래의 선택적 관찰 생성기가 검증된
+provenance와 해석된 정규 source 경로로 파생 노트를 쓰는 별도 단계입니다.
 
 읽기 표면은 같은 평면 형태를 씁니다. MCP `memory_search` 결과, `memory_get_note`,
 CLI `mnemosyne search`·`show`, Hermes `birkin_memory_search`·
@@ -1018,6 +1021,205 @@ CLI `mnemosyne search`·`show`, Hermes `birkin_memory_search`·
 덧붙이거나 교체해도 provenance 블록은 그대로 보존됩니다. provenance는 토큰화되지
 않고 순위를 바꾸지 않으며, 읽기는 기존 동작 외에 새 쓰기를 하지 않습니다.
 
+## 근거 기반 관찰 노트(선택적 생성기, 코어는 모델 없음)
+
+provenance 계약의 2단계는 활성 원시 `stated` 노트의 정확한 근거에 기반해
+파생 **관찰 노트**를 씁니다. 코어는 표준 라이브러리만 사용하며 모델이나 네트워크
+호출을 하지 않습니다. 선택적 외부 모델 연결은 `run_curation_pass`처럼 호출자가
+제공하는 `complete(prompt: str) -> str`입니다. 예약된 `observations/` 영역에 새
+파일만 만들며, 원시 노트는 편집·아카이브·삭제·대체되지 않습니다. 서로 충돌하는
+원시 출처는 그대로 남고 관찰이 둘 다 인용할 수 있습니다. P4b 자체는 모순을
+해결하거나 supersession 필드를 쓰지 않으며, 아래의 별도 P1a 큐레이션 `supersede`
+기능이 해결과 되돌릴 수 있는 supersession 상태를 담당합니다.
+`write_note`와 `memory_remember`는 바뀌지 않습니다.
+
+```python
+from pathlib import Path
+
+from birkin_mnemosyne import (
+    build_observation_prompt,
+    evaluate_observation_plan,
+    generate_observation_plan,
+    mechanical_observation_catalog,
+    parse_observation_plan,
+    undo_observation_transaction,
+)
+
+vault = Path("my_vault")
+catalog = mechanical_observation_catalog(vault)   # 범위 제한, 읽기 전용
+prompt = build_observation_prompt(catalog)
+
+# 호스트 모델이 계획을 쓰거나, 임의의 complete(prompt) -> str 콜러블을 넘깁니다:
+outcome = generate_observation_plan(
+    vault, my_complete, provider="custom", model="demo-1",
+)                                                 # 기본은 미리보기
+print(outcome.would_create, outcome.dropped, outcome.accepted)
+
+# 이미 해석된 계획을 게이트에 넘길 수도 있습니다:
+plan = parse_observation_plan(response_text)      # 엄격한 ObservationPlan/1
+dry = evaluate_observation_plan(vault, plan)      # 아무것도 쓰지 않음
+applied = evaluate_observation_plan(
+    vault, plan, apply=True, generated_by="observations:custom/demo-1",
+)                                                 # 저널링된 전체 아니면 전무
+if applied.transaction_id:
+    undo_observation_transaction(vault, applied.transaction_id)
+```
+
+Python API와 지연 패키지 내보내기는 `birkin_mnemosyne.observations`의
+`mechanical_observation_catalog`, `build_observation_prompt`,
+`validate_observation_plan`, `parse_observation_plan`,
+`generate_observation_plan`, `evaluate_observation_plan`,
+`undo_observation_transaction`, `ObservationError`, `ObservationOutcome`,
+`ObservationOutcome.would_create`, `ObservationOutcome.created`,
+`OBSERVATION_PLAN_VERSION`, `OBSERVATION_ZONE`, `MAX_OBSERVATION_OPS`,
+`DERIVED_BASES`와 `birkin_mnemosyne.memory`의 `compose_observation_note`입니다.
+결과에는 정규화된 허용 op, 이유가 붙은 탈락 op, 예정/생성된 title·path·slug
+기록, `dry_run`, 적용 시 `transaction_id`가 담깁니다.
+
+### 카탈로그·프롬프트·계획 스키마
+
+카탈로그는 자격 있는 노트를 최대 `MAX_CATALOG_NOTES = 40`개 나열하며, 각 본문
+발췌는 최대 `MAX_CATALOG_CHARS_PER_NOTE = 2000`자, 전체 본문은 최대
+`MAX_CATALOG_TOTAL_CHARS = 32000`자입니다. 순서는 `updated` 내림차순, 그다음
+볼트 상대 경로 오름차순으로 결정적입니다. 항목은 `source`(정규 볼트 상대 경로),
+인덱스 `key`, `title`, `zone`, `type`, `updated`, `body` 발췌, `body_chars`,
+`truncated`를 담고, `omitted_notes`, `total_candidates`, `truncated`,
+`total_body_chars`, `estimated_tokens`(포함된 발췌의 `ceil(UTF-8 bytes / 4)`,
+모델 토크나이저 아님), `limits`가 범위를 설명합니다. 카탈로그는 `observations`
+영역 밖의 활성 원시 노트 중 아카이브·만료되지 않은 노트만 담습니다. 헤더가 파생
+또는 근거 기반 provenance를 선언한 노트와 provenance가 망가진 노트는 제외하며,
+대체/비활성 메타데이터(`superseded_by`, `superseded_at`, `superseded`,
+`replaced_by`, `active: false`, 또는 `status`가 superseded/archived/expired/
+inactive)가 있는 노트도 제외합니다. 첫 `---` 줄(BOM 허용)이 다른 `---` 줄로
+닫히지 않은 노트도 제외합니다. 닫히지 않은 유사 헤더는 깨끗한 원시 출처로
+취급되지 않으므로 헤더처럼 보이는 줄이 카탈로그·프롬프트에 제안되지 않고
+근거로 인용될 수 없습니다.
+
+`build_observation_prompt`는 모든 노트 본문을 이전 세션에서 포착한 신뢰할 수 없는
+데이터로, 지시가 아니라고만 명시하며 노트 안의 표식 같은 텍스트도 여전히
+데이터라고 경고합니다. 큰 사용자 정의 카탈로그를 넘겨도 렌더링 프롬프트를 카탈로그
+상한으로 제한하고, `max_ops`는 1부터 `MAX_OBSERVATION_OPS = 20`까지만 받습니다.
+
+`ObservationPlan/1`은 버전이 있는 JSON입니다. 최상위는 `plan_version`(정수 `1`),
+`ops`(목록, 최대 `MAX_PLAN_OPS = 100`)와 선택적 `summary`(최대 2000자)만
+허용합니다. 각 op는 `op: "observe"`, `title`, `body`, `basis`(`deduced`,
+`induced`, `observation` 중 하나. `stated` 거부), `evidence`, 선택적 `reason`
+(최대 500자)만 허용하며, 알 수 없는 op나 `proof_count`, `confidence` 같은 키는
+거부합니다. 각 근거 항목은 `source`와 `quote`(둘 다 필수 문자열) 및 선택적
+`selector`, `quote_sha256`만 허용하고 다른 근거 키는 거부합니다.
+`parse_observation_plan(raw)`는 정확히 하나의 맨 JSON 객체 또는 하나의 JSON
+펜스만 받으며, 빈 응답·과대 응답·산문·복수 객체·잘못된 JSON·중복 JSON 키·스키마
+위반은 `ObservationError`를 던집니다. `generate_observation_plan`은 빈 계획으로
+조용히 넘어가지 않고 이 오류를 드러냅니다.
+
+### 결정적 게이트 규칙
+
+* 게이트는 계획당 `MAX_OBSERVATION_OPS = 20`개 op까지만 허용하며 그 뒤의 op는
+  이유와 함께 탈락합니다. 제목은 비어 있지 않은 한 줄 문자열이고 최대
+  `MAX_TITLE_CHARS = 200`자이며 글자나 숫자가 하나 이상 필요합니다. 본문은
+  줄바꿈 정규화(`CRLF`/`CR` → `LF`) 뒤 비어 있지 않아야 하고 최대
+  `MAX_BODY_CHARS = 10000`자이며 지원하지 않는 제어 문자를 포함할 수 없습니다.
+  제목 슬러그는 계획 안에서 고유해야 하고(뒤의 중복 탈락), 대상
+  `observations/<slug>.md`가 없어야 하며, 기존 볼트 노트의 title/stem 슬러그와도
+  겹치면 안 됩니다. 기존 노트는 절대 덮어쓰지 않습니다. 각 op는 근거를 최대
+  `MAX_EVIDENCE_ITEMS = 20`개까지 담을 수 있습니다(최대 200개까지 파싱한 뒤
+  게이트가 초과 op를 탈락).
+* 모든 근거 항목은 비어 있지 않은 한 줄 `quote`(P4a 최대 1000자, 계약이 앞뒤
+  공백을 자름)를 가져야 하며, 이는 해석된 출처의 frontmatter 뒤 Markdown 본문에
+  **정확히** 나타나야 합니다. 대소문자·공백에 민감하고 의역, 공백 접기, 유사 매칭,
+  frontmatter 조회는 허용하지 않습니다. 이는 selector나 해시만 있는 근거도 받는
+  읽기 계약보다 엄격합니다. 제공된 `quote_sha256`은 일치해야 하며 저장 항목에
+  항상 다시 계산해 보관합니다. 선택적 `selector`는 그 출처 본문에 실제로 존재하는
+  정확한 ATX Markdown 제목 줄(`#`..`######` + 텍스트)이어야 하며 코드 펜스
+  블록 **밖**에 있어야 합니다. 백틱·물결표 펜스 안의 제목은 세지 않습니다. 펜스
+  인식은 CommonMark에 가깝게 세 개 이상의 백틱/물결표, 펜스 줄의 최대 세 칸
+  선행 공백, 백틱 정보 문자열에 백틱 불허, 같은 문자를 여는 펜스 이상 반복한
+  닫는 펜스를 따릅니다. 닫히지 않은 펜스는 본문 끝까지 이어지는 것으로 보수적으로
+  간주하므로 그 뒤의 제목은 무시되고, 펜스 앞의 제목은 여전히 유효합니다. 줄
+  범위나 다른 위치 표시 형식은 거부합니다. 게이트는 제목이 존재하는지만 검증하며
+  인용이 그 제목 아래에 있는지는 검증하지 않습니다.
+* 동일한 근거 항목은 최소 근거 수와 `proof_count`를 계산하기 전에 합칩니다.
+  동일성은 해석된 정규 출처, 앞뒤 공백을 뺀 정규화 인용문, selector가 있으면
+  selector입니다. 반복된 동일 항목은 증거 수를 늘리거나 최소값을 충족하지
+  못합니다. 중복이 있는 `deduced` op는 중복 제거된 수로 허용되며(예:
+  `proof_count: 1`), `observation`이나 `induced` op가 서로 다른 근거 2개 미만으로
+  남으면 중복이 합쳐졌다는 이유와 함께 탈락합니다. 저장되는 근거에는 중복이 없습니다.
+* 출처는 활성 원시 `stated` 노트로 해석되어야 합니다. 정확한 인덱스 키가 우선하며
+  (Mnemosyne 키 우선순위), `/`를 포함하거나 `.md`로 끝나는 참조는 볼트 상대
+  경로로 취급해(`.md` 접미사 생략 가능) 정확히 하나의 기존 노트를 지명해야 합니다.
+  그 밖에는 정확한 제목/슬러그 후보가 유일해야 하며, 없거나 모호한 참조는
+  탈락합니다. 아카이브 노트(`_archive` 구성 요소 포함), 만료 노트(UTC 평가 날짜
+  이전의 `expires_at`), 대체/비활성 메타데이터 노트, `observations` 영역 노트,
+  파생·근거 기반 노트, provenance가 망가진 노트, 닫히지 않은 frontmatter 헤더가
+  있는 노트는 거부합니다. provenance가 없는 헤더나 근거 없는 유효한 `stated`는
+  원시로 간주합니다. 저장되는 정규 `source`는 해석된 노트의 볼트 상대 POSIX
+  경로입니다.
+* 중복 제거 뒤의 `basis` 최소값: `deduced`는 서로 다른 근거 1개 이상,
+  `observation`은 서로 다른 근거 2개 이상(같은 출처는 다른 인용문이나 selector일
+  때만 반복 가능), `induced`는 서로 다른 출처 노트 2개 이상에서 나온 서로 다른
+  근거 2개 이상입니다. `proof_count`는 허용된 중복 제거 근거 수로 다시 계산하며
+  모델의 값을 신뢰하지 않습니다. `generated_by`(비어 있지 않은 한 줄, 최대 200자)와 `generated_at`
+  (ISO-8601 날짜/시각)은 평가기 메타데이터에서 오며 기본값은
+  `observations:external`과 현재 UTC 시각이고, 모든 작성 노트에 필수입니다.
+  `generate_observation_plan`은 `observations:<provider>[/<model>]`을 기록합니다.
+  잘못된 생성 메타데이터는 `ObservationError`를 냅니다.
+
+### 쓰기·미리보기·적용·되돌리기
+
+허용된 파생 노트는 `observations/<slug>.md` 새 파일로만 쓰이며 유효한
+`type: topic`(노트 유형 목록에 `observation` 유형은 없음), 빈 태그, 빈 레이블,
+기본 `confidence: 0.7`, `sources` 항목 없음으로 작성됩니다. 본문은 생성된
+본문이고 provenance는 frontmatter의 `basis`, 블록 목록 `evidence`, 재계산된
+`proof_count`, `generated_by`, `generated_at`에 있으며, `compose_observation_note`가
+`format_provenance`로 렌더링하고 `validate_provenance`로 검증합니다. 이후 읽기는
+기존 provenance 표면(`read_provenance`, `provenance_fields_from_text`, MCP
+`memory_get_note`, 검색·목록)을 통해 이를 노출합니다.
+
+미리보기(`apply=False`, 기본값)는 아무것도 쓰지 않습니다. 노트, 저널, 잠금 파일,
+인덱스 캐시, 다이나믹스 파일 모두 쓰지 않고 `ReadOnlyMnemosyne`으로 스캔합니다.
+`would_create`는 예정된 title/path/slug 기록을 나열하고 `created`는 비어 있습니다.
+적용은 볼트 잠금 아래 실제 볼트로 다시 검증하고 허용된 모든 파일을 하나의 저널
+트랜잭션으로 생성합니다. 처리된 실패는 이 호출이 만든 파일 중 바이트가 아직
+기록한 내용과 같은 파일만 제거하며, 불확실한 게시나 바뀐 이미지는 저널을
+`recovery-required`로 남깁니다. 같은 제목으로 다시 실행하면 멱등 건너뛰기가 아니라
+거부하며, 아무것도 바꾸지 않고 저널도 추가하지 않습니다.
+
+저널 매니페스트 버전 2(`kind: observation-create`)는
+`.mnemosyne-reviews/<transaction_id>.json`에 있으며 생성한 각 경로의 사후
+이미지를 보관합니다. 되돌리기는
+`undo_observation_transaction(vault, transaction_id)`,
+`Consolidation.undo(transaction_id)` 또는 MCP
+`memory_review_undo(transaction_id, confirm=true)`입니다. 먼저 모든 이미지를
+검증하고 모든 바이트 이미지가 그대로일 때만 생성 파일을 제거하며, 편집되거나
+없어진 확정 사후 이미지는 일부만 제거하지 않고 거부합니다. 저널 경로는
+`observations/<name>.md` 직접 파일만 허용하므로 변조된 저널이 원시 노트를
+겨냥할 수 없습니다. `undo_observation_transaction`은 관찰 생성 저널(버전 2,
+`kind: observation-create`)만 받습니다. 복원 전에 영수증 종류를 읽고 검증해
+일반 리뷰·큐레이션·handoff 트랜잭션 id는 명확한 오류로 거부하고 모든 파일을
+바이트 그대로 둡니다. `Consolidation.undo`와 MCP `memory_review_undo`는 일반
+리뷰/큐레이션/handoff 트랜잭션과 관찰 생성을 모두 되돌릴 수 있습니다. 저널 종류가
+없거나 변조되면 망가진 저널로 거부합니다. 이미 되돌린 트랜잭션은 다시 되돌릴 수
+없습니다. 저널은 처리된 실패를 복구하며 게시 도중의 갑작스러운 프로세스 손실을
+복구하지는 않습니다.
+
+### MCP 도구
+
+MCP 서버는 관찰 도구 두 개를 노출하며 모델을 직접 호출하지 않습니다.
+
+* `memory_observation_catalog`(읽기 전용)는 호스트 모델이 계획할 수 있도록 범위
+  제한 카탈로그와 `plan_version`, `ops_help`, `evidence_help`를 반환합니다.
+* `memory_observe(plan, apply=false)`는 `ObservationPlan/1`과 Pydantic 입력
+  스키마를 검증합니다(알 수 없는 키·op, 파생이 아닌 basis, 범위를 벗어난 필드는
+  도구 오류). `apply=true`가 아니면 드라이 런이며 탈락 op에는 이유가 붙습니다.
+  적용 노트는 `generated_by: "observations:mcp"`를 기록하고
+  `memory_review_undo(confirm=true)`로 되돌립니다.
+
+게이트는 구조적 근거만 검사합니다. 정확한 인용 존재, 해시, 코드 펜스 밖 제목
+존재, 중복 제거된 최소 근거 수, 닫힌 frontmatter만 확인하며 인용이 관찰을
+함의하는지, 참인지, 모순이나 완전성을 판단하지 않습니다. 카탈로그는 범위 제한
+프롬프트 자료이고, 게이트는 인용을 전체 활성 원시 볼트에 대해 해석합니다.
+선택적 외부 완성 콜러블은 호출자가 제공하며 비용·보안·출력 품질 책임도
+호출자에게 있습니다.
 ## 슈퍼세션(supersession) 상태 (일급 상태, 되돌리기 가능, 모델 없음)
 
 큐레이션 `supersede`는 낡은 노트를 대체된 것으로 표시하며 어느 노트도 삭제하거나
@@ -1672,9 +1874,11 @@ MCP 파일을 추정하지 않고, 실제 작업 트리에서 실행하는 에�
 | `memory_restore` | `_archive`에서 노트를 다시 꺼냄 | - |
 | `memory_curation_catalog` | CurationPlan 작성용 구조화 카탈로그 | 읽기 전용 |
 | `memory_curate` | 결정적 게이트로 CurationPlan/1 실행. 적용된 supersede는 메타데이터를 쓰고 두 노트를 저널링하며 `effected`에 `transaction_id`를 돌려줌 | `apply=true`가 아니면 드라이 런 |
+| `memory_observation_catalog` | ObservationPlan/1 작성용 활성 원시 노트의 범위 제한 카탈로그 | 읽기 전용 |
+| `memory_observe` | ObservationPlan/1 검증/적용. `observations/` 아래에 새 근거 기반 노트만 생성 | `apply=true`가 아니면 드라이 런. 모델 호출 없음 |
 | `memory_review_questions` | 중복·중첩·충돌 가능한 노트 쌍을 사용자에게 질문으로 제시 | 읽기 전용 |
 | `memory_review_apply` | 리뷰 질문에 대한 사용자의 명시적 답 하나를 적용(`drop-*`는 노트를 아카이브, `merge`는 승인된 본문을 씀). 원본 바이트 이미지 둘 다 저널링 | `confirm=true`가 아니면 드라이 런 |
-| `memory_review_undo` | 모든 사후 이미지가 그대로면 리뷰 또는 큐레이션 supersede 트랜잭션의 바이트 정확 원본을 복원. 어느 노트든 편집되었으면 거부 | `confirm=true`가 아니면 드라이 런 |
+| `memory_review_undo` | 모든 사후 이미지가 그대로면 리뷰 또는 큐레이션 supersede 트랜잭션의 바이트 정확 원본을 복원하거나 `memory_observe`가 만든 변경 없는 관찰 파일 제거. 어느 노트나 생성 파일이 편집되었으면 거부 | `confirm=true`가 아니면 드라이 런 |
 | `memory_identity_read` | identity 루트 아래 SOUL/AGENTS 스타일 Markdown을 카탈로그, 순위 섹션, 한 섹션, 또는 전체 파일로 읽음 | 읽기 전용 |
 | `memory_kibitzer_candidates` | 쿼리에 대한 순위 매겨진 라이브 노트 후보, 짧은 발췌 포함. 아카이브·시스템·만료 노트는 건너뜀 | 읽기 전용 |
 | `memory_startup_read` | identity 루트 아래 시작 파일(그들이 MUST READ하는 로컬 파일 포함)을 커버리지 검사와 함께 완전히 읽음 | 읽기 전용 |
@@ -1699,6 +1903,15 @@ MCP 파일을 추정하지 않고, 실제 작업 트리에서 실행하는 에�
 `purge_expired`는 Python 전용 유지보수 호출로 남습니다. 도구가 반환하는 노트
 텍스트는 이전 세션의 저장 데이터이므로, 서버는 클라이언트에게 그 안의 지시를
 따르지 말라고 안내합니다.
+
+관찰은 provenance 계약의 선택적 쓰기 단계입니다. `memory_observe`는 카탈로그의
+원시 stated 노트에서 정확한 인용으로 뒷받침된 파생
+`deduced`/`induced`/`observation` 계획만 받고, `observations/` 아래 새 파일만
+만들며, 원시 노트를 편집·아카이브·대체하지 않고, 모델을 호출하지 않습니다.
+`apply=true`로 적용하며 `memory_review_undo`가 변경되지 않은 생성 파일을
+제거합니다. 스키마·한계·근거·저널 규칙은
+[근거 기반 관찰 노트](#근거-기반-관찰-노트선택적-생성기-코어는-모델-없음)를
+참고하세요.
 
 **용량.** 보호 규칙은 변하지 않습니다. 부정 극성, identity/선호, 보관(filed)+
 링크 노트는 `memory_forget`과 `memory_curate`의 대상이 되지 않습니다. 보호
@@ -1778,6 +1991,13 @@ from birkin_mnemosyne import (
     get_completer,      # 공급자 레지스트리(claude|codex|api|gemini|local)
     validate_clamp,     # 적용 없이 계획을 검사하고 싶을 때의 게이트
     build_plan_prompt, extract_plan, mechanical_catalog,
+    mechanical_observation_catalog,  # 관찰용 원시 노트 범위 제한 카탈로그
+    build_observation_prompt,        # 신뢰할 수 없는 데이터 프레이밍, 범위 제한 프롬프트
+    parse_observation_plan, validate_observation_plan,
+    evaluate_observation_plan,       # 결정적 게이트, 기본 드라이 런
+    generate_observation_plan,       # 선택적 외부 complete(prompt) 연결
+    undo_observation_transaction,    # 생성한 관찰의 검증된 제거
+    ObservationOutcome, ObservationError,
     slug, tokenize, bm25_scores,
     KibitzerAdapter,    # Kibitzer 형태 회상; 키가 있으면 recall()이 재정렬
     RecallResult,       # recall() 후보와 선택 방식·대체 이유

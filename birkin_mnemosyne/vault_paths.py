@@ -5,6 +5,9 @@ from pathlib import Path, PurePosixPath
 from typing import Final
 
 CACHE_DIRECTORIES: Final = frozenset({"node_modules", "__pycache__"})
+#: Reserved zone for evidence-grounded derived observation notes. Sources for
+#: those notes must be active raw notes outside this zone.
+OBSERVATION_ZONE: Final = "observations"
 
 
 def hidden_or_cache(name: str) -> bool:
