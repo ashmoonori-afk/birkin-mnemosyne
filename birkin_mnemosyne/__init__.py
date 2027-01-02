@@ -127,6 +127,13 @@ _EXPORTS = {
     "evaluate_observation_plan": "birkin_mnemosyne.observations",
     "undo_observation_transaction": "birkin_mnemosyne.observations",
     "compose_observation_note": "birkin_mnemosyne.memory",
+    "render_entity_cards": "birkin_mnemosyne.entity_cards",
+    "render_cards": "birkin_mnemosyne.entity_cards",
+    "matching_entities": "birkin_mnemosyne.entity_cards",
+    "discover_entities": "birkin_mnemosyne.entity_cards",
+    "MAX_FACTS_PER_CARD": "birkin_mnemosyne.entity_cards",
+    "DEFAULT_MAX_CARDS": "birkin_mnemosyne.entity_cards",
+    "MAX_CARDS": "birkin_mnemosyne.entity_cards",
     "MemoryStore": "birkin_mnemosyne.store",
     "FileStore": "birkin_mnemosyne.store",
     "SqliteStore": "birkin_mnemosyne.store",
@@ -152,10 +159,18 @@ _EXPORTS = {
     "validate_clamp": "birkin_mnemosyne.curation_gate",
 }
 
-__all__ = [*_EXPORTS, "__version__"]
+__all__ = [*_EXPORTS, "entity_cards", "__version__"]
 
 
 def __getattr__(name: str) -> Any:
+    if name == "entity_cards":
+        # Keep the submodule itself on the package so both
+        # ``from birkin_mnemosyne.entity_cards import ...`` and
+        # ``from birkin_mnemosyne import entity_cards`` stay order-independent.
+        # The module is callable and forwards to its public function.
+        module = import_module("birkin_mnemosyne.entity_cards")
+        globals()[name] = module
+        return module
     if name not in _EXPORTS:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
     module = import_module(_EXPORTS[name])
