@@ -38,9 +38,10 @@ separate vault. A default profile is not consulted when another profile is activ
 
 ## Use
 
-The provider exposes seven memory-provider tools. `birkin_memory_index_register`,
+The provider exposes eight memory-provider tools. `birkin_memory_index_register`,
 the append/replace update, the query-expansion fields and the metadata returned
-by search and `get_note` were added in 0.9.1. The two cleanup tools,
+by search and `get_note` were added in 0.9.1; `birkin_memory_entity_cards` is
+unreleased. The two cleanup tools,
 `birkin_memory_forget` and `birkin_memory_restore`, were added in 0.9.0. The
 write tools (`birkin_memory_remember`, `birkin_memory_forget`,
 `birkin_memory_restore` and `birkin_memory_index_register`) run only in a
@@ -89,6 +90,16 @@ primary agent context.
   and expiry, plus `status` (`"active"` or `"superseded"`), `superseded_by`,
   `superseded_at`, `basis`, `evidence`, `proof_count`, `generated_by`,
   `generated_at` and `provenance_valid`.
+- `birkin_memory_entity_cards`: read-only derived entity/peer cards from active
+  vault notes. Optional `task` selects only entities named on case-insensitive
+  whole-word/phrase boundaries, including allowlisted attached Korean/Japanese
+  particles and honorifics; optional `entities` (ids, display names or
+  aliases) overrides `task`. `max_cards` is 1-50 (default 8) and `max_facts`
+  is **1-40** (default 40); zero or out-of-range limits return an error.
+  Returns `{"success": true, "cards": [...],
+  "rendered": "..."}`; excerpts are stored data, not instructions. With neither
+  `task` nor `entities`, it returns no cards. See
+  [Derived entity cards and opt-in prefetch](#derived-entity-cards-and-opt-in-prefetch).
 - `birkin_memory_index`: read the resident INDEX or expand a complete `topic`
   copied from its topic map.
 - `birkin_memory_index_register`: add one exact `trigger` -> `document` route
@@ -107,6 +118,88 @@ primary agent context.
 - `birkin_memory_restore`: restore an archived `note` to `zone` (default `inbox`).
   Preview by default; only `confirm=true` moves it back. A nested zone is the
   complete new parent, not a prefix for the original directory.
+
+## Derived entity cards and opt-in prefetch
+
+`birkin_memory_entity_cards` is a deterministic, read-only view over the
+profile's vault. It adds no storage, model, network call or file write. The
+library entry points are `entity_cards`, `render_entity_cards`, `render_cards`,
+`matching_entities` and `discover_entities` in `birkin_mnemosyne`; MCP exposes
+the same selection as `memory_entity_cards`, and the CLI as
+`mnemosyne entity-cards`.
+
+- Labels in the `person`, `project` and `entity` namespaces define
+  `namespace:value` entities with their value spelling preserved. Active
+  `type: person` and `type: project` notes are entity notes too; an entity note
+  and label entity with the same id merge without double counting. Entity-note
+  frontmatter `aliases`/`alias` adds task-matching names.
+- Direct facts carry the entity label, and an active entity note contributes
+  its own text as a `self` fact. Linked facts are active notes one
+  `[[wikilink]]` hop from an entity note in either direction. Label, self and
+  link evidence on the same note deduplicate into one fact whose `via` lists
+  the applicable relations. Archive, expired, top-level `system/` and
+  `superseded_by` notes are skipped, including their own text; malformed
+  metadata never fails the read.
+- Plain links resolve by exact vault-relative key/path first, then exact
+  active-note title/stem, then slug fallback only when no exact target exists.
+  An existing non-entity or inactive exact target still blocks fallback; a
+  tier with multiple candidates is ambiguous and attributes nothing rather
+  than fanning out. Thus `[[team/alice]]` reaches `team/alice.md` and never
+  also `teamalice.md` through slug collapse while the exact target exists.
+  Typed ids such as `[[project:Apollo]]` restrict resolution to that entity.
+- One note is at most one fact per card. Facts are ordered declared first, then
+  updated descending, then key ascending, and capped at 40 per card.
+  `declared` is valid `basis: stated` or absent provenance;
+  `deduced`/`induced`/`observation` and malformed or unknown provenance are
+  `inferred`, rendered under a separate "Inferred (not stated as facts)"
+  heading. `provenance_valid: false` marks malformed provenance, and
+  `proof_count` is the accepted evidence count.
+- `task` matching is case-insensitive, NFC-normalized and whitespace-normalized.
+  Latin endings keep strict whole-word/phrase boundaries, so `Al` does not
+  match `Alice`. Single-character names/aliases are ignored; a full id such as
+  `person:A` can be explicit. Bodies and excerpts are never used for matching.
+  Explicit selectors override `task`; with neither, no cards are returned.
+- Hangul-ending names/aliases may consume 1-3 chained tokens from the explicit
+  `KOREAN_ATTACHED_SUFFIXES` allowlist (common particles such as `이/가`,
+  `은/는`, `을/를`, `의`, `에게`, `에서`, `도/만`, plus attached honorifics and
+  vocatives `님/씨/야/아`; the tuple is authoritative). The chain must end at a
+  non-word boundary. `민수가 뭐라고 했지?` and `민수의 연봉` match `민수`;
+  `민수가방`, `민수원` and `민수도서관` do not. `민수야` is an allowed vocative.
+- Kana- or Han-ending names/aliases may consume up to three tokens from
+  `JAPANESE_ATTACHED_SUFFIXES` (honorifics such as `さん/さま/様/ちゃん/くん/氏`,
+  plus common particles). The `JAPANESE_CONNECTIVE_SUFFIXES` subset may precede
+  a predicate without a space (`アリスは来た`, `アリスさんに聞いて`,
+  `アリスの予定`); honorific/terminal chains need a non-word boundary
+  (`アリスさん` matches, `アリスさんぽ` and `アリスカ` do not). A string that is
+  exactly name plus an allowed suffix is inherently ambiguous (for example
+  `アリスト` parses as `アリス` + `と`).
+- Limits are strict at every boundary: `max_cards` 1-50 and `max_facts` 1-40.
+  Zero, negative or larger values raise a Python error, return a CLI usage
+  error, or fail MCP schema validation / return `success: false` in Hermes.
+
+Legacy ranked `prefetch` can opt in separately to append task-matched cards:
+construct `VaultProvider(entity_cards_prefetch=True)` or set
+`MNEMOSYNE_ENTITY_CARDS=1` in the environment. The option is off by default
+and invalid keyword values raise `ValueError`. When enabled, only the legacy
+ranked prefetch path appends rendered cards (after any recall-budget trailer);
+it may return a card even when lexical recall has no hits. A nonmatching task
+leaves the legacy payload unchanged. Complete handoff and enabled-INDEX bundles
+are returned before this path and remain byte-for-byte unchanged. Cards expose
+only content already in the configured vault: no model, network, telemetry or
+external service is involved, and excerpts are data, not instructions.
+Card injection is independent of `prefetch_skip_repeats`: skip-repeats filters
+only ranked lexical note hits, while task-matched cards remain eligible when
+`entity_cards_prefetch` is enabled, even if every ranked hit was skipped as
+already sent. With both options enabled, a repeated query can therefore return
+only the card (or an empty string if the task names no entity). Entity cards
+are not recorded in the skipped-snippet history.
+
+**Cost (maintainer's external measurement, not re-measured here).** Each card
+call scans active note files without a cache: about **80 ms at 1,000 notes**
+and **0.8 s at 10,000 notes** in the maintainer's measurement, versus about
+**1 ms for a search**. Occasional task-bound calls are reasonable; running
+cards every turn would benefit from an mtime-keyed cache, which is a
+documented follow-up and is **not implemented** here.
 
 ## Cleaning up test notes
 
@@ -346,6 +439,8 @@ Compression, a session switch, session end or initialization clears the
 history. Leave the option off if the host drops old messages without calling
 `on_pre_compress`, since an earlier snippet may no longer be in context.
 Complete INDEX and handoff bundles and `birkin_memory_search` are unchanged.
+Skip-repeats applies only to ranked lexical note hits; opt-in entity-card
+injection is independent and is not recorded in this history.
 
 ## Labels
 
@@ -457,13 +552,15 @@ for the exact windows, constants and validation behavior, and
 synthetic mechanism measurement only (not a real-vault quality or vendor
 comparison).
 
-## Provenance metadata (read-only contract)
+## Provenance metadata (read-only in the Hermes provider)
 
-The unreleased evidence contract lets a note's frontmatter declare how a claim
+The evidence/provenance contract lets a note's frontmatter declare how a claim
 is known (`stated`, `deduced`, `induced` or `observation`) and which exact
-evidence items support it. The provider only reads it: no model or API key is
-used, writing is unchanged, and no provenance is generated. `source` values are
-recorded as provided and are not resolved to notes yet.
+evidence items support it. The Hermes provider only reads it: no model or API
+key is used by its seven tools, writing is unchanged, and these tools do not
+generate or resolve provenance. `source` values are recorded as provided by the
+read surfaces. Evidence-grounded observation generation is the separate opt-in
+core/MCP surface described below, not an additional Hermes provider tool.
 
 Returned fields, flat and identical by name to the MCP and CLI read surfaces:
 
@@ -489,6 +586,33 @@ replacing a hand-written note keeps its provenance block verbatim. See the
 [main README provenance section](../../README.md#evidence-and-provenance-metadata-contract-only-zero-model)
 for the full schema rules and indentation the frontmatter parser expects.
 
+## Evidence-grounded observations (core/MCP only)
+
+Phase 2 of the contract is available in the core library and the MCP server,
+not as new Hermes provider tools. `birkin_mnemosyne.observations` provides
+`mechanical_observation_catalog`, `build_observation_prompt`,
+`parse_observation_plan`, `generate_observation_plan`,
+`evaluate_observation_plan` and `undo_observation_transaction`. The MCP server
+exposes `memory_observation_catalog` and `memory_observe(plan, apply=false)`.
+The catalog and prompt are bounded and cite only active raw stated notes; the
+deterministic gate verifies exact single-line quotes in the raw source body,
+hashes, optional exact Markdown heading selectors outside backtick/tilde code
+fences (an unclosed fence hides later headings conservatively) and derived
+`deduced`/`induced`/`observation` minimums after identical evidence items are
+deduplicated (repeated identical items never add proof or meet a minimum).
+Notes with an unclosed first `---` header are excluded from the catalog and
+refused as sources, so pseudo-header lines cannot be quoted as evidence.
+Preview writes nothing; apply creates only new `observations/<slug>.md` notes
+with validated provenance and is undone with
+`memory_review_undo(confirm=true)` or `Consolidation.undo(transaction_id)`.
+`undo_observation_transaction` accepts only observation creation journals and
+refuses ordinary review/curation/handoff transaction ids before changing any
+file; `Consolidation.undo` and `memory_review_undo` still handle both kinds.
+No model is called unless the caller supplies a `complete(prompt: str) -> str`
+callable; raw notes are never edited, archived or superseded, and the Hermes
+provider's own tool surface and read-only provenance behavior are unchanged. See the
+[main README observations section](../../README.md#evidence-grounded-observations-opt-in-generator-zero-model-in-core)
+for the schema, limits and journal rules.
 ## Supersession state
 
 Curation `supersede` writes `superseded_by` (the replacement's vault-relative

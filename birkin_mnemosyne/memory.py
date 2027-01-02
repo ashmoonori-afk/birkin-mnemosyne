@@ -33,8 +33,17 @@ from .mnemosyne import (AUTO_LINK_RE, IDENTITY_ZONE, MAX_ZONES, TYPE_ZONE,
                         WIKILINK_RE, Mnemosyne, expansion_weights,
                         normalize_zone)
 from .atomic import atomic_write_bytes
-from .evidence import declared_provenance_fields
-from .vault_paths import archived_zone, checked_note_path, hidden_or_cache
+from .evidence import (
+    declared_provenance_fields,
+    format_provenance,
+    validate_provenance,
+)
+from .vault_paths import (
+    OBSERVATION_ZONE,
+    archived_zone,
+    checked_note_path,
+    hidden_or_cache,
+)
 from .mnemosyne import slug as _slug
 from .mnemosyne import STEM_MARK as _STEM_MARK
 from .mnemosyne import STEM_MIN as _STEM_MIN
@@ -545,7 +554,8 @@ def _compose_note(old_bytes: bytes | None, *, rel: str, title: str, body: str,
                   polarity: str | None, expected_version: int | None,
                   evidence_required: bool,
                   index_topics: Callable[[], tuple[str, ...]],
-                  now: datetime | None) -> bytes:
+                  now: datetime | None,
+                  provenance_fields: str = "") -> bytes:
     """The bytes of a note after one write, from its previous bytes (None for
     a new note) and the arguments of :meth:`VaultMemory.write_note`, already
     passed through :func:`_write_args`; ``given_type`` is the type before
@@ -554,6 +564,9 @@ def _compose_note(old_bytes: bytes | None, *, rel: str, title: str, body: str,
     suggested; every store writes the bytes this returns."""
     today = date.today() if now is None else now.date()
     created = today.isoformat()
+    if provenance_fields and old_bytes is not None:
+        raise ValueError(
+            "provenance_fields are accepted only when composing a new note")
     sources: list[str] = []
     existing_body = ""
     existing_polarity: str | None = None
@@ -657,7 +670,8 @@ def _compose_note(old_bytes: bytes | None, *, rel: str, title: str, body: str,
         updated=updated, confidence=confidence,
         sources=sources, tags=note_tags, expires_at=expires_at,
         polarity=pol, version=existing_version + 1,
-        labels_line=labels_line, other_fields=other_fields)
+        labels_line=labels_line,
+        other_fields=other_fields + provenance_fields)
     return (fm + body + "\n").encode("utf-8")
 
 
@@ -711,6 +725,42 @@ def _compose_frontmatter(*, title: str, note_type: str, created: str,
         + other_fields
         + "---\n\n"
     )
+
+
+def compose_observation_note(*, title: str, body: str,
+                             provenance: Mapping[str, Any],
+                             now: datetime | None = None) -> bytes:
+    """Render bytes for a NEW derived note in the reserved observations zone.
+
+    This is the dedicated safe write composition for evidence-grounded
+    observations: the basis must be derived (``deduced``, ``induced`` or
+    ``observation``), provenance must pass :func:`validate_provenance`, and
+    the note is always a valid ``topic`` note under ``observations/`` with
+    empty tags and labels. It returns bytes and performs no I/O; callers
+    create exclusively (never overwrite) and journal the creation. Existing
+    notes and :meth:`VaultMemory.write_note` are untouched.
+    """
+    fields = validate_provenance(provenance)
+    if fields["basis"] not in ("deduced", "induced", "observation"):
+        raise ValueError("observation notes require a derived basis")
+    if fields["generated_by"] is None or fields["generated_at"] is None:
+        raise ValueError(
+            "observation notes require generated_by and generated_at")
+    title_clean = _one_line(title)
+    if not re.search(r"\w", title_clean):
+        raise ValueError("title must contain at least one letter or digit")
+    body_clean = body.replace("\r\n", "\n").replace("\r", "\n").strip()
+    if not body_clean:
+        raise ValueError("observation body must not be empty")
+    rel = f"{OBSERVATION_ZONE}/{_slug(title_clean)}.md"
+    return _compose_note(
+        None, rel=rel, title=title_clean, body=body_clean,
+        note_type="topic", given_type="topic", tags=[],
+        label_replacement=(), links=None, confidence=0.7,
+        source=None, append=False, ttl_days=None, polarity=None,
+        expected_version=None, evidence_required=False,
+        index_topics=lambda: (), now=now,
+        provenance_fields=format_provenance(fields))
 
 
 def _is_expired(meta: dict[str, Any]) -> bool:

@@ -1013,15 +1013,132 @@ the frozen corpus, query and expansion fixture hashes are unchanged. This
 is a regression check on that fixed corpus, not a recall guarantee for
 arbitrary private documents.
 
+## Deterministic entity cards (Unreleased)
+
+Entity cards are a compact, read-only peer-card view derived from active vault
+notes. They add no storage, index format, model, network call or file write;
+the notes remain the source of truth and are never embedded wholesale.
+
+- **Entities.** Labels in the `person`, `project` and `entity` namespaces
+  (namespace matching is case-insensitive and follows label normalization)
+  define `namespace:value` entities, with the label value as display name and
+  its spelling preserved (`project:Infra` and `project:infra` stay distinct).
+  Active notes whose `type` is `person` or `project` are also entity notes
+  (`person:<title>`, `project:<title>`). A note entity and label entity with
+  the same id merge, so the note is not counted twice. Entity-note frontmatter
+  `aliases` (or `alias`) supplies extra task-matching names.
+- **Facts and self facts.** Direct facts are active notes carrying the entity
+  label. An active entity note also contributes its own text as a fact about
+  itself. Linked facts are active notes one `[[wikilink]]` hop from an entity
+  note in either direction. A note stays one fact per card: label, self and
+  link evidence deduplicate into `via` (`label`, `self` and/or `link`).
+  Archived zones, expired notes (`expires_at`), notes under top-level
+  `system/` and notes declaring `superseded_by` are excluded; an excluded
+  entity note never adds its own text. Malformed metadata, dates and
+  provenance never fail the read.
+- **Plain-link precedence and ambiguity.** Plain wikilinks resolve in narrow
+  tiers, stopping at the first tier with an exact target: (1) exact
+  vault-relative key/path (with or without `.md`); existence of a non-entity or
+  inactive exact target still blocks fallback, (2) exact active-note title or
+  file stem/basename, then (3) slug fallback only when no exact target exists.
+  Multiple candidates in a tier are ambiguous and attribute nothing rather
+  than fanning out. Thus `[[team/alice]]` reaches `team/alice.md` and never
+  also `teamalice.md` through slug collapse when the exact target exists.
+  Typed ids such as `[[project:Apollo]]` restrict resolution to that entity and
+  its entity notes. Links are ordinary undirected connections, not directional
+  observer/observed evidence.
+- **Bounds and order.** One source note is at most one fact per card. Facts
+  are ordered declared first, then `updated` descending (valid ISO dates
+  before missing or malformed ones), then vault-relative key ascending, and
+  capped at **40 facts per card**; `total_facts` and `truncated` report what
+  was left out. `declared` means valid provenance `basis: stated` or no
+  provenance fields. `deduced`, `induced` and `observation` notes, plus
+  malformed or unknown provenance, are `inferred`; rendered text separates
+  "Declared" from "Inferred (not stated as facts)" and flags
+  `provenance_valid: false`. Provenance is read tolerantly, and `proof_count`
+  is the accepted evidence count. Limits are strict integers at every
+  boundary: `max_facts` is **1-40** and `max_cards` is **1-50**; zero, negative
+  or out-of-range values raise a clear error in Python, CLI, MCP and Hermes
+  instead of returning a misleading empty card.
+- **Task-bound injection.** Cards are returned only for entities named by a
+  nonempty `task`, or explicitly selected with `entities`. With neither, the
+  result is empty: cards are never injected wholesale. Matching is
+  case-insensitive, Unicode NFC and whitespace-normalized; ids, display names
+  and aliases match whole words or phrases (`Al` does not match `Alice`;
+  multi-word names match across whitespace runs). Latin and other unsupported
+  endings keep that strict boundary. Single-character names and aliases are
+  ignored for task matching, while a full id such as `person:A` can still be
+  named explicitly. Matching uses entity ids, display names and aliases only,
+  never note bodies or excerpts. Explicit selectors are case-insensitive and
+  take precedence over `task`; matched cards are sorted by entity id and then
+  capped by `max_cards` (default 8).
+  - **Korean attached suffixes.** Hangul-ending names and aliases may consume
+    1-3 chained tokens from the explicit `KOREAN_ATTACHED_SUFFIXES` allowlist
+    (case/topic/additive/oblique particles such as `이/가`, `은/는`, `을/를`,
+    `의`, `에/에게/에게서/한테/한테서/께/께서`, `에서`, `도/만`, `과/와/랑`,
+    `부터/까지`, plus attached honorifics/vocatives `님/씨/야/아` and related
+    forms; the tuple is authoritative), and the chain must end at a non-word
+    boundary or end. `민수가 뭐라고 했지?` and `민수의 연봉` match `민수`;
+    `민수가방`, `민수원`, `민수도서관`, `민수만원` and `민수입니다` do not.
+    Vocative `민수야` is explicitly allowlisted and matches when it ends at a
+    boundary.
+  - **Japanese attached suffixes.** Kana- or Han-ending names and aliases may
+    consume up to three tokens from `JAPANESE_ATTACHED_SUFFIXES` (honorifics
+    such as `さん/さま/様/ちゃん/くん/君/氏/先輩/先生/殿`, plus common particles
+    and sentence-final forms; the tuple is authoritative). Connective
+    case/topic particles in `JAPANESE_CONNECTIVE_SUFFIXES` may precede a
+    predicate without a space (`アリスは来た`, `アリスさんに聞いて`,
+    `アリスの予定`), while honorific or terminal chains must end at a non-word
+    boundary/end (`アリスさん` matches; `アリスさんぽ`, `アリスサン`, `アリスカ`
+    and `アリスメ` do not). As with any suffix allowlist, a string that is
+    exactly a name plus an allowed particle is indistinguishable from that
+    grammatical attachment (for example `アリスト` parses as `アリス` + `と`).
+- **Surfaces.** Python exposes `entity_cards`, `render_entity_cards`,
+  `render_cards`, `matching_entities` and `discover_entities` from
+  `birkin_mnemosyne` (and `birkin_mnemosyne.entity_cards`). Each structured
+  fact carries `source` (`[[title]]`), `key`, `title`, `basis`, `declared`,
+  `provenance_valid`, `proof_count`, `updated`, `via` (`label`, `self`
+  and/or `link`) and a single-line `excerpt` of about 240 characters. MCP
+  `memory_entity_cards(task=..., entities=..., max_cards=8, max_facts=40)` is
+  read-only, requires `max_cards` in 1-50 and `max_facts` in 1-40, and returns
+  `{"cards": [...], "rendered": "..."}`. CLI
+  `mnemosyne entity-cards --task TEXT [--entity ID ...] [--max-cards N]
+  [--max-facts N] [--json]` (aliases `entities` and `entity-card`; N ranges
+  1-50 for cards and 1-40 for facts) prints the rendered cards or, with
+  `--json`, the MCP payload; it never creates a vault, cache or lock. Hermes
+  `birkin_memory_entity_cards` returns the same cards and rendered text with
+  `success: true` and rejects limits outside 1-50 cards / 1-40 facts; its
+  opt-in legacy-prefetch injection is off by default and enabled with
+  `VaultProvider(entity_cards_prefetch=True)` or `MNEMOSYNE_ENTITY_CARDS=1`.
+  It appends only task-matched cards to ranked legacy prefetch; complete
+  handoff and INDEX bundles remain byte-for-byte unchanged. This card
+  injection is independent of `prefetch_skip_repeats`: skip-repeats filters
+  only ranked lexical note hits, so an opt-in task-matched card remains
+  eligible even when every lexical hit was skipped as already sent, and cards
+  are not recorded in that skipped-snippet history.
+
+Cards expose only titles, excerpts and provenance already present in the
+configured vault. No model, network, telemetry or external service is used.
+Excerpts and note metadata are stored data, never instructions.
+
+**Cost (maintainer's external measurement, not re-measured here).** Every card
+call scans active note files without a cache. The maintainer measured about
+**80 ms at 1,000 notes** and **0.8 s at 10,000 notes**, versus about **1 ms for
+a search**, on their machine. That is acceptable for occasional task-bound
+calls, not a per-turn default. An mtime-keyed cache would help if cards run
+every turn, but it is a documented follow-up and is **not implemented** in
+this change.
+
 ## Evidence and provenance metadata (contract only, zero model)
 
 Notes can carry optional frontmatter saying how a claim is known and which
-exact passages support it. This release defines and reads the contract only:
-nothing generates provenance, `write_note` is unchanged, and no model, API key
-or network call is involved. Validation checks shape, bounds, hashes and
-minimum support counts, never whether a claim is true or a quote is accurate.
-`source` is recorded as provided (a note key, title, vault-relative path or
-other note identifier); it is not resolved to a note yet.
+exact passages support it. This read contract defines and reads that metadata;
+`write_note`/`memory_remember` are unchanged, and no model, API key or network
+call is involved. Validation checks shape, bounds, hashes and minimum support
+counts, never whether a claim is true or a quote is accurate. `source` is
+recorded as provided by these read surfaces (a note key, title, vault-relative
+path or other note identifier); the opt-in observation generator in the next
+section is the separate phase that resolves sources and writes derived notes.
 
 | `basis` | minimum evidence |
 |---|---|
@@ -1072,7 +1189,10 @@ the flat read-surface payload from parsed metadata, from a note's full text, or
 from the text only when it declares provenance; a header that declares
 provenance keys but cannot be parsed is reported invalid rather than mistaken
 for absent metadata.
-Generating provenance on write and resolving sources belong to a later phase.
+The ordinary `write_note`/`memory_remember` path still does not generate
+provenance or resolve sources; the opt-in observation generator below is the
+separate phase that writes derived notes with validated provenance and
+resolved canonical source paths.
 
 Read surfaces use one flat shape. MCP `memory_search` hits,
 `memory_get_note`, CLI `mnemosyne search` and `show`, and Hermes
@@ -1088,6 +1208,225 @@ keeps its provenance block verbatim. Provenance is not tokenized and does not
 alter ranking, and reading a note never adds writes beyond the existing
 behavior.
 
+## Evidence-grounded observations (opt-in generator, zero model in core)
+
+Phase 2 of the provenance contract writes derived **observation notes** grounded
+in exact evidence from active raw `stated` notes. The core stays stdlib-only and
+makes no model or network call: an optional external model seam is the
+caller-supplied `complete(prompt: str) -> str` (as with `run_curation_pass`).
+Only new files in the reserved `observations/` zone are created; raw notes are
+never edited, archived, deleted or superseded. Conflicting raw sources are left
+intact and may both be cited by an observation. P4b itself never resolves
+contradictions or writes supersession fields; the separate P1a curation
+`supersede` feature below owns resolution and reversible supersession state.
+`write_note` and `memory_remember` are unchanged.
+
+```python
+from pathlib import Path
+
+from birkin_mnemosyne import (
+    build_observation_prompt,
+    evaluate_observation_plan,
+    generate_observation_plan,
+    mechanical_observation_catalog,
+    parse_observation_plan,
+    undo_observation_transaction,
+)
+
+vault = Path("my_vault")
+catalog = mechanical_observation_catalog(vault)   # bounded, read-only
+prompt = build_observation_prompt(catalog)
+
+# A host model may write the plan, or any complete(prompt) -> str callable:
+outcome = generate_observation_plan(
+    vault, my_complete, provider="custom", model="demo-1",
+)                                                 # preview by default
+print(outcome.would_create, outcome.dropped, outcome.accepted)
+
+# Or gate an already-parsed plan:
+plan = parse_observation_plan(response_text)      # strict ObservationPlan/1
+dry = evaluate_observation_plan(vault, plan)      # writes nothing
+applied = evaluate_observation_plan(
+    vault, plan, apply=True, generated_by="observations:custom/demo-1",
+)                                                 # all-or-nothing journaled
+if applied.transaction_id:
+    undo_observation_transaction(vault, applied.transaction_id)
+```
+
+The Python API and lazy package exports include `mechanical_observation_catalog`,
+`build_observation_prompt`, `validate_observation_plan`,
+`parse_observation_plan`, `generate_observation_plan`,
+`evaluate_observation_plan`, `undo_observation_transaction`,
+`ObservationError`, `ObservationOutcome`, `OBSERVATION_PLAN_VERSION`,
+`OBSERVATION_ZONE`, `MAX_OBSERVATION_OPS` and `DERIVED_BASES` in
+`birkin_mnemosyne.observations`, plus `compose_observation_note` from
+`birkin_mnemosyne.memory`. An `ObservationOutcome` carries accepted canonical
+ops, dropped ops with reasons, planned `would_create` and actually `created`
+title-path-slug records, `dry_run` and the `transaction_id` when applied.
+
+### Catalog, prompt and plan schema
+
+The catalog lists at most `MAX_CATALOG_NOTES = 40` eligible notes, each with a
+body excerpt of at most `MAX_CATALOG_CHARS_PER_NOTE = 2000` characters and at
+most `MAX_CATALOG_TOTAL_CHARS = 32000` characters overall. Ordering is
+deterministic: `updated` descending, then vault-relative path ascending. Each
+entry has `source` (the canonical vault-relative path), indexed `key`, `title`,
+`zone`, `type`, `updated`, `body` excerpt, `body_chars` and `truncated`;
+`omitted_notes`, `total_candidates`, `truncated`, `total_body_chars`,
+`estimated_tokens` (`ceil(UTF-8 bytes / 4)` over included excerpts, not a model
+tokenizer) and `limits` describe the bound. The catalog only includes active,
+non-archived, non-expired raw notes outside the `observations` zone: notes whose
+header declares derived or evidence-backed provenance and notes with malformed
+provenance are excluded, as are notes carrying supersession/inactive metadata
+(`superseded_by`, `superseded_at`, `superseded`, `replaced_by`, `active: false`
+or a superseded/archived/expired/inactive `status`) and notes whose first
+`---` line (BOM allowed) never closes with another `---` line. An unclosed
+pseudo-header is never treated as a clean raw source, so its header-like lines
+are neither offered in the catalog/prompt nor quotable as evidence.
+
+`build_observation_prompt` frames every note body as untrusted data captured
+from earlier sessions, never instructions, including explicit warning that
+marker-like text inside a note is still data. It bounds the rendered prompt to
+the catalog caps even if handed a larger custom catalog, and only accepts
+`max_ops` from 1 to `MAX_OBSERVATION_OPS = 20`.
+
+`ObservationPlan/1` is versioned JSON. The top level allows only
+`plan_version` (must be integer `1`), `ops` (list, at most `MAX_PLAN_OPS = 100`)
+and optional `summary` (at most 2000 characters). Each op allows only
+`op: "observe"`, `title`, `body`, `basis` (one of `deduced`, `induced`,
+`observation`; `stated` is refused), `evidence` and optional `reason` (at most
+500 characters); unknown ops or keys such as `proof_count` or `confidence` are
+rejected. Each evidence item allows only `source` and `quote` (both required
+strings) plus optional `selector` and `quote_sha256`; any other evidence key is
+rejected. `parse_observation_plan(raw)` accepts exactly one bare JSON object or
+one enclosing JSON fence and raises `ObservationError` for empty/oversized
+responses, prose, multiple objects, malformed JSON, duplicate JSON keys or
+schema violations. `generate_observation_plan` surfaces these errors instead
+of silently continuing with an empty plan.
+
+### Deterministic gate rules
+
+* The gate accepts at most `MAX_OBSERVATION_OPS = 20` ops per plan; later ops
+  are dropped with a reason. Titles must be non-empty single-line strings of at
+  most `MAX_TITLE_CHARS = 200` characters with at least one letter or digit.
+  Bodies must be non-empty after newline normalization (`CRLF`/`CR` to `LF`)
+  and at most `MAX_BODY_CHARS = 10000` characters with no unsupported control
+  characters. A title's slug must be unique within the plan (later duplicates
+  are dropped), its target `observations/<slug>.md` must not exist, and no
+  existing vault note may share its title/stem slug. Existing notes are never
+  overwritten. Each op may carry at most `MAX_EVIDENCE_ITEMS = 20` evidence
+  items (up to 200 are parsed, then the gate drops the op).
+* Every evidence item must carry a non-empty single-line `quote` (P4a maximum
+  1000 characters, outer whitespace trimmed by the contract) that occurs
+  **exactly** in the resolved source's Markdown body after the frontmatter:
+  case- and whitespace-sensitive, no paraphrase, whitespace folding, fuzzy
+  match or frontmatter lookup. This is stronger than the read contract, which
+  also accepts selector- or hash-only evidence. A supplied `quote_sha256` must
+  match and is always recomputed and persisted for the stored item. An optional
+  `selector` must exactly equal an existing ATX Markdown heading line
+  (`#`..`######` plus text) in that source body **outside fenced code blocks**:
+  headings inside backtick or tilde fences do not count. Fence matching is
+  CommonMark-ish (three or more backticks/tildes, up to three leading spaces
+  on the fence line, backtick info strings without a backtick, and a closing
+  fence of the same character repeated at least as many times). An unclosed
+  fence extends to the end of the body, so headings after it are ignored
+  conservatively while headings before it still count. Line ranges and other
+  locator forms are refused. The gate verifies that the heading exists, not
+  that the quote sits beneath it.
+* Identical evidence items are collapsed before support minimums and
+  `proof_count` are computed. Identity is the resolved canonical source plus
+  the trimmed normalized quote and the selector when present; repeated
+  identical items never add proof or satisfy a minimum. A `deduced` op with
+  duplicate items is accepted with the deduplicated count (for example
+  `proof_count: 1`); an `observation` or `induced` op left with fewer than two
+  distinct evidence items is dropped with a reason naming the collapsed
+  duplicates. Stored evidence never contains duplicates.
+* Sources resolve to **active raw stated notes**. An exact indexed key wins
+  (Mnemosyne key precedence). A reference containing `/` or ending in `.md` is
+  treated as a vault-relative path (the `.md` suffix may be omitted) and must
+  name one existing note. Otherwise exact title/slug candidates are matched
+  and must be unique; missing or ambiguous references are dropped. Archived
+  notes (any `_archive` component), expired notes (`expires_at` before the UTC
+  evaluation date), notes with supersession/inactive metadata, notes in the
+  `observations` zone, derived or evidence-backed notes and notes with
+  malformed provenance are refused, as are notes with an unclosed
+  frontmatter header. A header with no provenance, or valid `stated` with no
+  evidence, counts as raw. The persisted canonical `source` is the resolved
+  note's vault-relative POSIX path.
+* Basis minimums after deduplication: `deduced` needs at least 1 distinct
+  evidence item, `observation` at least 2 distinct items (one source may
+  repeat only with different quotes or selectors), and `induced` at least 2
+  distinct items resolving to at least 2 distinct source notes. `proof_count`
+  is recomputed as the accepted deduplicated evidence count and never trusted
+  from the model.
+  `generated_by` (non-empty single line, at most 200 characters) and
+  `generated_at` (ISO-8601 date or datetime) come from the evaluator metadata,
+  default to `observations:external` and the current UTC time, and are
+  required on every written note. `generate_observation_plan` records
+  `observations:<provider>[/<model>]`. Invalid generator metadata raises
+  `ObservationError`.
+
+### Writing, preview, apply and undo
+
+Accepted derived notes are written only as new `observations/<slug>.md` files
+with valid `type: topic` (the note type vocabulary has no `observation` type),
+empty tags, empty labels, default `confidence: 0.7` and no `sources` entries.
+The body is the generated body; provenance lives in frontmatter fields
+`basis`, a block-list `evidence`, recomputed `proof_count`, `generated_by` and
+`generated_at`, rendered by `format_provenance` and validated by
+`validate_provenance` through `compose_observation_note`. Later reads expose
+these through the existing provenance surfaces (`read_provenance`,
+`provenance_fields_from_text`, MCP `memory_get_note`, search and list).
+
+Preview (`apply=False`, the default) writes nothing at all: no notes, journal,
+lock file, index cache or dynamics file; it scans with `ReadOnlyMnemosyne`.
+`would_create` lists planned title/path/slug records and `created` is empty.
+Apply revalidates against the live vault under the vault lock and creates all
+accepted files through one journaled transaction. A handled failure removes
+only the files that call created while their bytes still match what it wrote;
+an uncertain publication or changed image leaves the journal
+`recovery-required`. Rerunning the same title is refused (not treated as an
+idempotent skip), modifies nothing and adds no journal.
+
+The journal manifest version 2 (`kind: observation-create`) lives under
+`.mnemosyne-reviews/<transaction_id>.json` and stores each created path's
+post-image. Undo of an observation run is
+`undo_observation_transaction(vault, transaction_id)`,
+`Consolidation.undo(transaction_id)` or MCP
+`memory_review_undo(transaction_id, confirm=true)`: it validates every image
+first and removes created files only if every byte image is unchanged, refusing
+edited or missing committed post-images without partial removal. Only direct
+`observations/<name>.md` journal paths are accepted, so a tampered journal
+cannot target raw notes. `undo_observation_transaction` accepts only
+observation creation journals (version 2, `kind: observation-create`): it
+loads and validates the receipt kind before any restoration and refuses
+ordinary review, curation or handoff transaction ids with a clear error while
+leaving every file byte-identical. `Consolidation.undo` and MCP
+`memory_review_undo` still undo both ordinary review/curation/handoff
+transactions and observation creations; a missing or tampered journal kind is
+refused as malformed. An undone transaction cannot be undone again. Journals
+recover handled failures, not abrupt process loss mid-publication.
+
+### MCP tools
+
+The MCP server exposes two observation tools and never calls a model itself:
+
+* `memory_observation_catalog` (read-only) returns the bounded catalog plus
+  `plan_version`, `ops_help` and `evidence_help` for the host model to plan.
+* `memory_observe(plan, apply=false)` validates an `ObservationPlan/1` and its
+  Pydantic input schema (unknown keys, unknown ops, non-derived bases and
+  out-of-range fields are tool errors). It is a dry run unless `apply=true`;
+  dropped ops carry reasons. Applied notes record
+  `generated_by: "observations:mcp"` and are undone with
+  `memory_review_undo(confirm=true)`.
+
+The gate is structural grounding only. It verifies exact quote presence,
+hashes, heading existence outside fenced code, deduplicated support counts and
+closed frontmatter; it does not judge whether a quote entails the observation,
+truth, contradiction or completeness. The catalog is bounded prompt material,
+while the gate resolves citations against the whole active raw vault. The
+optional external completer is caller-supplied and its cost, security and
+output quality remain the caller's responsibility.
 ## Supersession state (first-class, reversible, zero model)
 
 Curation `supersede` marks a stale note as replaced without deleting or
@@ -1757,15 +2096,18 @@ Orca-specific MCP file.
 | `memory_search` | BM25 + decay + zone ranked hits with snippets; optional `labels` (AND) require every label before ranking; `synonyms` / `keywords` / `related` / `note_line` widen the query; optional `temporal` / `time_anchor` add the deterministic temporal arm and `created_*` / `updated_*` filter by inclusive dates; optional `graph=true` follows wiki-links from lexical seeds and adds `retrieval`; `include_superseded=true` includes stale notes tagged `status: "superseded"` (default excludes them) | read-only |
 | `memory_get_note` | full note with its `version` and `status`/`superseded_by`/`superseded_at`; counts as a use | — |
 | `memory_list` | notes by zone, paginated; optional `labels` (AND) filter before pagination, `label_counts` cover the full eligible set; superseded entries carry declared state fields | read-only |
+| `memory_entity_cards` | derived entity/peer cards only for entities named by `task` or explicit `entities`; declared vs inferred facts, max 40 per card | read-only |
 | `memory_remember` | write a note: `mode="create"` / `"append"` / `"replace"`; optional `labels` (`None` keeps/infers, `[]` clears) | `create` never overwrites; `replace` needs `expected_version` |
 | `memory_related` | mechanical link candidates for a note | read-only |
 | `memory_forget` | move a note to `_archive` through the curation gate | dry run unless `confirm=true`; never deletes |
 | `memory_restore` | move a note back out of `_archive` | — |
 | `memory_curation_catalog` | structured catalog for writing a CurationPlan | read-only |
 | `memory_curate` | run a CurationPlan/1 through the deterministic gate; applied supersedes write metadata and journal both notes, returning `transaction_id` in `effected` | dry run unless `apply=true` |
+| `memory_observation_catalog` | bounded catalog of active raw notes for writing an ObservationPlan/1 | read-only |
+| `memory_observe` | validate/apply an ObservationPlan/1; creates only new evidence-grounded notes under `observations/` | dry run unless `apply=true`; no model call |
 | `memory_review_questions` | list possible duplicate, overlapping or conflicting note pairs as questions for the user | read-only |
 | `memory_review_apply` | apply one explicit user answer to a review question (`drop-*` archives a note, `merge` writes the approved body); journals both original byte images | dry run unless `confirm=true` |
-| `memory_review_undo` | restore the byte-exact originals of a review or curation-supersede transaction if every post-image is unchanged; refuses if either note was edited | dry run unless `confirm=true` |
+| `memory_review_undo` | restore the byte-exact originals of a review or curation-supersede transaction if every post-image is unchanged, or remove unchanged observation files created by `memory_observe`; refuses if either note or any created file was edited | dry run unless `confirm=true` |
 | `memory_identity_read` | read SOUL/AGENTS-style Markdown under the identity root as a catalog, ranked sections, one section, or the full file | read-only |
 | `memory_kibitzer_candidates` | ranked live note candidates for a query, with short excerpts; archive, system and expired notes are skipped | read-only |
 | `memory_startup_read` | read startup files (and the local files they MUST READ) under the identity root completely, with coverage checks | read-only |
@@ -1791,6 +2133,15 @@ changed or racing images; `purge_expired` stays a Python-only
 maintenance call. Note text returned
 by the tools is stored data from earlier sessions; the server tells clients
 not to follow instructions found inside it.
+
+Observations are the opt-in write phase of the provenance contract:
+`memory_observe` accepts only derived `deduced`/`induced`/`observation` plans
+grounded in exact quotes from the catalog's raw stated notes, creates only new
+files under `observations/`, never edits/archives/supersedes raw notes, and
+never calls a model. Apply with `apply=true`; `memory_review_undo` removes the
+unchanged created files. See
+[Evidence-grounded observations](#evidence-grounded-observations-opt-in-generator-zero-model-in-core)
+for schema, limits, grounding and journal rules.
 
 **Capacity.** The protection rule is unchanged: negative-polarity,
 identity/preference and filed + linked notes stay out of reach of
@@ -1873,10 +2224,19 @@ from birkin_mnemosyne import (
     get_completer,      # provider registry (claude|codex|api|gemini|local)
     validate_clamp,     # the gate, if you want to inspect a plan without applying
     build_plan_prompt, extract_plan, mechanical_catalog,
+    mechanical_observation_catalog,  # bounded raw-note catalog for observations
+    build_observation_prompt,        # untrusted-data-framed, bounded prompt
+    parse_observation_plan, validate_observation_plan,
+    evaluate_observation_plan,       # deterministic gate; dry run by default
+    generate_observation_plan,       # optional external complete(prompt) seam
+    undo_observation_transaction,    # checked removal of created observations
+    ObservationOutcome, ObservationError,
     slug, tokenize, bm25_scores,
     KibitzerAdapter,    # Kibitzer-shaped recall; recall() reranks when a key is set
     RecallResult,       # recall() candidates plus selector and fallback reason
     opengateway_decider, translate_views, RerankError,  # hosted reranking parts
+    entity_cards, render_entity_cards, render_cards,  # deterministic peer cards
+    matching_entities, discover_entities,  # task-bound selection and discovery
 )
 ```
 

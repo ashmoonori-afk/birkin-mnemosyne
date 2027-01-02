@@ -57,6 +57,112 @@
   strings raise a clear `ValueError` with `temporal=true` or `temporal=false`
   (MCP `ToolError`, Hermes `InvalidArgument`, CLI exit 2 without traceback),
   never `OverflowError`; normal timezone conversions are unchanged.
+- Evidence-grounded observation notes (opt-in generator, zero model in core).
+  New stdlib module `birkin_mnemosyne.observations` with lazy package exports,
+  `ObservationOutcome`/`ObservationError`, `mechanical_observation_catalog`,
+  `build_observation_prompt`, `validate_observation_plan`,
+  `parse_observation_plan`, `generate_observation_plan`,
+  `evaluate_observation_plan` and `undo_observation_transaction`. The catalog
+  and prompt are bounded (40 notes, 2000 chars per note, 32000 total, newest
+  first then path), list only active non-archived/non-expired/non-superseded
+  raw stated notes outside `observations/`, exclude derived/evidence-backed or
+  malformed provenance and notes with an unclosed first `---` header
+  (pseudo-header lines are never catalogued, prompted or quotable as
+  evidence), and frame note text as untrusted data never instructions.
+  Optional external `complete(prompt: str) -> str` is the only
+  model seam; `parse_observation_plan` is strict for one bare or fenced JSON
+  object (`ObservationPlan/1`, only `observe` ops, only derived
+  `deduced`/`induced`/`observation` bases, unknown ops/keys such as
+  `confidence`/`proof_count` rejected, malformed output raises rather than
+  becoming an empty plan).
+- Deterministic observation gate and journaled writer: at most 20 accepted
+  ops, title/body limits, unique title slugs within the plan and against
+  existing notes, no target overwrite, at most 20 evidence items, exact
+  single-line quote substring verification in the resolved raw note body
+  (case/whitespace sensitive, stronger than read locators), verified/recomputed
+  `quote_sha256`, optional exact existing Markdown heading `selector` outside
+  backtick/tilde code fences (unclosed fences hide later headings), unique
+  source resolution by exact key then vault path/title slug, identical
+  evidence deduplication (same resolved source, normalized quote and selector
+  when present) before `deduced`/`induced`/`observation` minimums and
+  recomputed `proof_count`, caller-supplied `generated_by`/`generated_at`.
+  Repeated identical items never add proof; a `deduced` op keeps count 1,
+  while an `observation`/`induced` op left short is dropped with a reason and
+  stored evidence has no duplicates. Accepted notes are new
+  `observations/<slug>.md` files with `type: topic`, empty tags/labels and
+  validated frontmatter provenance rendered by `format_provenance`; raw notes
+  are never edited, archived, superseded or deleted. Preview (`apply=False`)
+  writes nothing including cache/dynamics/journal/lock. Apply revalidates under
+  the vault lock, refreshes the index and commits exclusively through a review
+  journal version 2 `observation-create` manifest. Checked undo via
+  `undo_observation_transaction`, `Consolidation.undo` or MCP
+  `memory_review_undo` removes created files only while every byte image is
+  unchanged, refuses edited/missing committed images, accepts only direct
+  `observations/<name>.md` journal paths and cannot target raw notes.
+  `undo_observation_transaction` accepts only observation creation journals
+  (validates the receipt kind before any restoration) and refuses ordinary
+  review/curation/handoff transaction ids without changing files; the ordinary
+  `Consolidation.undo` path and MCP `memory_review_undo` still undo both kinds,
+  and a missing/tampered kind is refused as malformed. Handled
+  failures roll back; uncertain failures leave a recoverable
+  `recovery-required` journal. Reruns are refused without overwriting. P4b
+  itself writes no supersession fields and performs no conflict resolution;
+  that remains the separate P1a curation supersession feature.
+- MCP tools `memory_observation_catalog` (read-only bounded catalog plus plan
+  help) and `memory_observe(plan, apply=false)` (strict Pydantic input schema,
+  dry run by default, `generated_by: "observations:mcp"`, never calls a model);
+  apply is undoable with `memory_review_undo(confirm=true)`. README.md,
+  README.ko.md, this changelog and the Hermes provider README document the
+  opt-in API/MCP surface, limits, structural-only verification and journal
+  behavior.
+- Review tightening: `undo_observation_transaction` now refuses ordinary
+  review/curation/handoff transactions before touching any file; unclosed
+  frontmatter notes are excluded from raw evidence; duplicate evidence items
+  are collapsed before proof/basis counts; and `selector` headings must be
+  outside fenced code blocks (unclosed fences extend to the end of the body).
+  New tests cover the owner fixtures, fence variants and receipt-kind
+  tampering; ordinary review undo and observation undo keep working.
+- Deterministic, read-only entity/peer cards derived from active vault notes
+  (`birkin_mnemosyne.entity_cards`; the package's lazy `entity_cards` export
+  is the callable module, forwarding to its public function). Label entities come from
+  `person`, `project` and `entity` labels; active `type: person`/`project`
+  notes are entity notes, merged by exact id, with incoming/outgoing
+  `[[wikilink]]` neighbors as linked facts and frontmatter `aliases`/`alias`
+  as extra matching names. An active entity note's own text is a `self` fact;
+  label, self and linked evidence deduplicates per source note and records the
+  relations in `via`. Plain links resolve by exact vault-relative key/path
+  (including inactive/non-entity target existence), then exact active title or
+  stem, then slug fallback only when no exact target exists; multiple
+  candidates are conservatively ambiguous and attribute nothing, so
+  `[[team/alice]]` cannot also reach `teamalice.md` through slug collapse while
+  the exact target exists. Facts are ordered declared first, updated
+  descending, key ascending and capped at 40 per card; archive, expired,
+  top-level `system/` and `superseded_by` notes are skipped, including their
+  own text. Tolerant provenance separates valid `stated`/absent declared facts
+  from `deduced`/`induced`/`observation` and malformed inferred facts. Task
+  matching is case-insensitive NFC/whitespace-normalized matching on ids,
+  display names and aliases, never bodies. Latin endings keep strict
+  word/phrase boundaries; Hangul endings may take 1-3 chained allowlisted
+  Korean particles/honorifics ending at a boundary, and kana/Han endings may
+  take allowlisted Japanese particles/honorific suffixes with connective
+  particles allowed before predicates and honorific/terminal chains ending at
+  a boundary. Single-character names/aliases are skipped; explicit selectors
+  override task; with neither selection no cards are returned. `max_facts`
+  must be 1-40 and `max_cards` 1-50 at Python, CLI, MCP and Hermes boundaries;
+  invalid limits raise a clear error rather than rendering an empty card. Adds MCP
+  `memory_entity_cards` (read-only, returns cards and rendered text), CLI
+  `mnemosyne entity-cards` (aliases `entities`, `entity-card`, optional
+  `--json`), Hermes `birkin_memory_entity_cards`, and opt-in Hermes legacy
+  prefetch injection via `VaultProvider(entity_cards_prefetch=True)` or
+  `MNEMOSYNE_ENTITY_CARDS=1` (off by default; complete handoff and INDEX
+  bundles unchanged). This opt-in card injection is independent of
+  `prefetch_skip_repeats`: only ranked lexical hits are filtered and recorded,
+  so a task-matched card remains eligible even when every ranked hit was
+  skipped as already sent, and cards are not stored in that history. No new
+  storage, index format, model, network call or file writes. The docs record
+  the maintainer's external cost measurement
+  (about 80 ms at 1,000 notes and 0.8 s at 10,000 notes versus about 1 ms for
+  a search); an mtime-keyed cache is a documented follow-up, not implemented.
 - Opt-in deterministic wiki-link graph retrieval arm (`graph=True` /
   `graph: true` / `mnemosyne search --graph` / Hermes `birkin_memory_search`
   `graph=true`). Off by default: existing calls return identical results,
@@ -169,8 +275,9 @@
   quote when both are present; induced notes need at least two evidence items
   from at least two distinct `source` values; observation needs at least two
   items; derived bases require `generated_by` and an ISO-8601 `generated_at`.
-  Source resolution and generation are deferred, with no model or new
-  dependency involved.
+  This read-contract phase defers source resolution and generation, with no
+  model or new dependency involved; the opt-in observation generator below
+  adds deterministic derived generation and canonical source resolution.
 - Read exposure of provenance. MCP `memory_search` hits, `memory_get_note`,
   CLI `mnemosyne search` and `show`, and Hermes `birkin_memory_search`,
   `birkin_memory_get_note` and legacy prefetch hits return `basis`, `evidence`,

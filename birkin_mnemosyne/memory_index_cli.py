@@ -23,6 +23,10 @@ and ``~/.birkin-mnemosyne/vault`` for the rest.
   with ``--apply`` through the checked journal, printing the JSON
   ``LabelReport``; repeated ``--path`` restricts selection and repeated
   ``--label`` (or ``--clear-labels``) supplies an explicit replacement.
+* ``entity-cards`` (aliases ``entities`` / ``entity-card``) renders derived
+  read-only entity cards for entities named by ``--task`` or selected with
+  repeated ``--entity``; ``--json`` prints the structured cards and rendered
+  text. With neither selection it returns no cards and never refreshes a cache.
 
 The ``handoff`` family adds immutable scoped session memory: ``capture``
 publishes a record from flags or JSON stdin, ``latest`` prints the newest
@@ -56,6 +60,12 @@ from . import __version__
 from .cli_notes import NOTE_COMMANDS, add_notes_parsers, run_notes
 from .cli_vault import add_vault_option, duplicate_vault, require_vault, resolve_vault
 from .doctor import diagnose_vault
+from .entity_cards_cli import (
+    ENTITY_CARD_COMMANDS,
+    add_entity_cards_parser,
+    run_entity_cards,
+)
+from .entity_cards import DEFAULT_MAX_CARDS, MAX_FACTS_PER_CARD
 from .handoff_cli import (
     HandoffArguments,
     add_handoff_parser,
@@ -97,6 +107,11 @@ class _Arguments(HandoffArguments):
     offset: int = 0
     paths: list[str] | None = None
     labels: list[str] | None = None
+    task: str | None = None
+    entities: list[str] | None = None
+    max_cards: int = DEFAULT_MAX_CARDS
+    max_facts: int = MAX_FACTS_PER_CARD
+    json: bool = False
     synonyms: list[str] | None = None
     keywords: list[str] | None = None
     related: list[str] | None = None
@@ -177,6 +192,7 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     add_handoff_parser(commands)
     add_store_parser(commands)
+    add_entity_cards_parser(commands)
     return parser
 
 
@@ -194,7 +210,8 @@ def main(argv: list[str] | None = None) -> int:
     vault = resolve_vault(args.init_vault or subcommand_vault or args.vault,
                           use_cwd=args.command == "init")
     args.vault = str(vault)
-    if args.command in NOTE_COMMANDS or args.command == "doctor":
+    if (args.command in NOTE_COMMANDS or args.command == "doctor"
+            or args.command in ENTITY_CARD_COMMANDS):
         require_vault(vault, parser)
     try:
         if args.command == "init":
@@ -241,6 +258,8 @@ def main(argv: list[str] | None = None) -> int:
             return run_handoff(args, arguments, parser)
         if args.command == "store":
             return run_store(args, parser)
+        if args.command in ENTITY_CARD_COMMANDS:
+            return run_entity_cards(vault, args, parser)
 
         assert args.note is not None
         report = split_note(args.vault, args.note, apply=args.apply,
